@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GRANDE MAESTRO — Online 3 Giocatori</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <h1>GRANDE MAESTRO</h1>
+      <span class="subtitle">Strategia Astratta Online per 3 Giocatori</span>
+    </div>
+    <div id="room-badge" class="room-badge hidden">
+      Stanza: <strong id="display-room-code">----</strong>
+      <button id="btn-copy-code" class="btn-small" title="Copia codice stanza">Copia</button>
+      <button id="btn-leave-room" class="btn-small btn-danger-outline">Esci</button>
+    </div>
+  </header>
+
+  <!-- SCHERMATA LOBBY -->
+  <main id="lobby-screen" class="lobby-container">
+    <div class="card lobby-card">
+      <h2>Gioca Online con 2 Amici</h2>
+      <p class="desc">Crea una stanza privata o inserisci il codice condiviso dai tuoi amici. Tutti e 3 i giocatori vedranno il tavoliere aggiornarsi in tempo reale.</p>
+
+      <div class="form-group">
+        <label for="player-name">Il tuo Nome</label>
+        <input type="text" id="player-name" placeholder="Es. Marco" maxlength="16" />
+      </div>
+
+      <div class="lobby-actions">
+        <div class="action-box">
+          <h3>Nuova Partita</h3>
+          <p>Crea una stanza e scegli il tuo colore (Bianco, Grigio o Nero).</p>
+          <select id="create-color">
+            <option value="W">1° Giocatore: BIANCO</option>
+            <option value="G">2° Giocatore: GRIGIO</option>
+            <option value="B">3° Giocatore: NERO</option>
+          </select>
+          <button id="btn-create-room" class="btn btn-primary">Crea Stanza</button>
+        </div>
+
+        <div class="divider">OPPURE</div>
+
+        <div class="action-box">
+          <h3>Unisciti a una Stanza</h3>
+          <p>Inserisci il codice a 5 lettere della stanza.</p>
+          <input type="text" id="join-code" placeholder="CODICE (es. GM42X)" maxlength="6" style="text-transform:uppercase;" />
+          <button id="btn-join-room" class="btn btn-secondary">Entra nella Stanza</button>
+        </div>
+      </div>
+
+      <div id="lobby-error" class="error-msg hidden"></div>
+    </div>
+  </main>
+
+  <!-- SCHERMATA DI GIOCO -->
+  <main id="game-screen" class="game-layout hidden">
+    <section class="board-panel">
+      <div id="turn-banner" class="turn-banner">In attesa dei giocatori...</div>
+      <div class="svg-wrapper">
+        <svg id="hex-board" viewBox="-360 -345 720 690" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+      <div class="board-footer">
+        <span id="round-counter">Round: 1 / 90</span>
+        <span id="capture-alert" class="capture-alert hidden">PRESA OBBLIGATORIA!</span>
+      </div>
+    </section>
+
+    <aside class="side-panel">
+      <div class="card players-card">
+        <h3>Giocatori al Tavolo (Ordine Orario)</h3>
+        <div class="player-slot" id="slot-W">
+          <span class="dot dot-W"></span>
+          <div class="slot-info">
+            <strong>BIANCO</strong> <small>(Bersaglio: Grigio)</small>
+            <div id="name-W" class="player-name-label">Posto libero...</div>
+          </div>
+          <button class="btn-seat hidden" data-seat="W">Siediti</button>
+        </div>
+        <div class="player-slot" id="slot-G">
+          <span class="dot dot-G"></span>
+          <div class="slot-info">
+            <strong>GRIGIO</strong> <small>(Bersaglio: Nero)</small>
+            <div id="name-G" class="player-name-label">Posto libero...</div>
+          </div>
+          <button class="btn-seat hidden" data-seat="G">Siediti</button>
+        </div>
+        <div class="player-slot" id="slot-B">
+          <span class="dot dot-B"></span>
+          <div class="slot-info">
+            <strong>NERO</strong> <small>(Bersaglio: Bianco)</small>
+            <div id="name-B" class="player-name-label">Posto libero...</div>
+          </div>
+          <button class="btn-seat hidden" data-seat="B">Siediti</button>
+        </div>
+      </div>
+
+      <div class="card controls-card">
+        <h3>Comandi &amp; Stato</h3>
+        <p id="helper-text" class="helper-text">Clicca su un tuo pezzo evidenziato per vedere le mosse disponibili.</p>
+        <div class="btn-row">
+          <button id="btn-cancel-selection" class="btn btn-outline hidden">Annulla Selezione</button>
+          <button id="btn-reset-game" class="btn btn-warning">Nuova Rivincita</button>
+        </div>
+      </div>
+
+      <div class="card log-card">
+        <h3>Registro Mosse</h3>
+        <div id="move-log" class="move-log"></div>
+      </div>
+    </aside>
+  </main>
+
+  <!-- MODALE VITTORIA -->
+  <div id="victory-modal" class="modal hidden">
+    <div class="modal-content">
+      <h2 id="victory-title">Partita Terminata!</h2>
+      <p id="victory-reason"></p>
+      <div id="victory-ranking" class="ranking-box"></div>
+      <button id="btn-modal-rematch" class="btn btn-primary">Gioca Ancora (Rivincita)</button>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
