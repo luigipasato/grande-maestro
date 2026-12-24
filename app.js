@@ -1,13 +1,11 @@
 // GRANDE MAESTRO — Online 3 Giocatori con Firebase Realtime Database (grande-maestro-online)
+// Server europeo configurato: https://grande-maestro-online-default-rtdb.europe-west1.firebasedatabase.app
 // Partite persistenti non cancellabili/resettabili, posti liberabili ("Alzati" / "Siediti")
 // e Dame contraddistinte graficamente da una stella a sei punte rossa.
 
-// Configurazione Firebase (progetto: grande-maestro-online)
-// Nota: se il tuo Realtime Database è su server europeo, cambia databaseURL in:
-// "https://grande-maestro-online-default-rtdb.europe-west1.firebasedatabase.app"
 const firebaseConfig = {
   projectId: "grande-maestro-online",
-  databaseURL: "https://grande-maestro-online-default-rtdb.firebaseio.com"
+  databaseURL: "https://grande-maestro-online-default-rtdb.europe-west1.firebasedatabase.app"
 };
 
 let db = null;
@@ -179,7 +177,7 @@ function initFirebase() {
       firebase.initializeApp(firebaseConfig);
     }
     db = firebase.database();
-    setLobbyStatus('Connesso al cloud Firebase (grande-maestro-online).');
+    setLobbyStatus('Connesso al cloud Firebase (europe-west1).');
   } catch (err) {
     showLobbyError('Errore inizializzazione Firebase: ' + err.message);
   }
@@ -337,7 +335,7 @@ function attachRoomListener(ref, code) {
     const data = snap.val();
     if (!data) return;
 
-    // Normalizza i campi che Firebase omette se vuoti
+    // Normalizza i campi sia per nuove stanze che per stanze già esistenti (es. CA6WL)
     gameState = {
       pieces: data.pieces || {},
       turn: data.turn || 'W',
@@ -359,11 +357,11 @@ function attachRoomListener(ref, code) {
       multiCaptureKey: data.multiCaptureKey || null
     };
 
-    // Verifica se questo dispositivo è già seduto a un posto (per nome o uid)
+    // Riconosce il posto occupato da questo giocatore (per uid o per nome)
     mySeat = null;
     for (const s of PLAYERS) {
       const seatObj = gameState.seats[s];
-      if (seatObj && (seatObj.uid === MY_CLIENT_ID || seatObj.name === myName)) {
+      if (seatObj && (seatObj.uid === MY_CLIENT_ID || (seatObj.name && seatObj.name.toLowerCase() === myName.toLowerCase()))) {
         mySeat = s;
         break;
       }
@@ -419,7 +417,8 @@ function standUpFromSeat(seatColor) {
     if (!current || !current.seats || !current.seats[seatColor]) return current;
 
     const occupant = current.seats[seatColor];
-    if (occupant.uid !== MY_CLIENT_ID && occupant.name !== myName) {
+    const isOwner = (occupant.uid === MY_CLIENT_ID) || (occupant.name && occupant.name.toLowerCase() === myName.toLowerCase());
+    if (!isOwner) {
       return;
     }
 
@@ -623,7 +622,6 @@ function commitMoveToFirebase(move) {
 
     // Controlla cattura multipla
     if (move.capture && !promoted) {
-      // Sincronizza temporaneamente gameState.pieces per calcolare ulteriori catture
       gameState.pieces = pieces;
       const moreCaps = getCapturesForPiece(move.to, piece, TARGET_OF[piece.owner]);
       if (moreCaps.length > 0) {
@@ -745,7 +743,10 @@ function renderSlots() {
     }
 
     const seatData = gameState.seats[p];
-    const isMine = Boolean(seatData && (seatData.uid === MY_CLIENT_ID || seatData.name === myName));
+    const isMine = Boolean(
+      seatData &&
+      (seatData.uid === MY_CLIENT_ID || (seatData.name && seatData.name.toLowerCase() === myName.toLowerCase()))
+    );
 
     if (nameEl) {
       if (gameState.eliminated[p]) {
