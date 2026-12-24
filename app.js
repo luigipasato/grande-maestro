@@ -75,9 +75,9 @@ function hexToPixel(q, r) {
 
 // Angolo di rotazione della vista per portare la Base Casa del giocatore in basso
 function getViewRotationDeg(seat) {
-  if (seat === "G") return -120; // Porta Nord-Ovest in basso
-  if (seat === "B") return 120;  // Porta Nord-Est in basso
-  return 0;                      // Bianco (Sud) già in basso
+  if (seat === "G") return -120; // Base Casa Grigia (Nord-Ovest) -> in basso
+  if (seat === "B") return 120;  // Base Casa Nera (Nord-Est) -> in basso
+  return 0;                      // Base Casa Bianca (Sud) -> già in basso
 }
 
 // Genera i 12 vertici di una stella a sei punte centrata in (cx, cy)
@@ -346,8 +346,17 @@ function generateRoomCode() {
 
 function getMySeat() {
   if (!roomData || !roomData.seats) return null;
+  const savedName = (localStorage.getItem("gm_player_name") || "").trim().toLowerCase();
+
   for (const c of COLORS) {
     if (roomData.seats[c] && roomData.seats[c].id === myPlayerId) return c;
+  }
+  if (savedName) {
+    for (const c of COLORS) {
+      if (roomData.seats[c] && roomData.seats[c].name && roomData.seats[c].name.trim().toLowerCase() === savedName) {
+        return c;
+      }
+    }
   }
   return null;
 }
@@ -384,10 +393,12 @@ async function createRoom() {
 }
 
 async function joinRoom(autoCode = null) {
-  const name = document.getElementById("player-name").value.trim() || "Ospite";
+  const inputName = document.getElementById("player-name").value.trim();
+  const storedName = localStorage.getItem("gm_player_name") || "";
+  const name = inputName || storedName || "Ospite";
   const code = (autoCode || document.getElementById("join-code").value).trim().toUpperCase();
   if (!code) return showError("Inserisci un codice stanza valido.");
-  localStorage.setItem("gm_player_name", name);
+  if (inputName) localStorage.setItem("gm_player_name", inputName);
 
   try {
     const snap = await get(ref(db, `rooms/${code}`));
@@ -395,8 +406,10 @@ async function joinRoom(autoCode = null) {
     const data = snap.val();
 
     const seats = data.seats || {};
-    const alreadySeated = COLORS.some((c) => seats[c] && seats[c].id === myPlayerId);
-    if (!alreadySeated) {
+    const alreadySeated = COLORS.some(
+      (c) => seats[c] && (seats[c].id === myPlayerId || (seats[c].name && seats[c].name.trim().toLowerCase() === name.toLowerCase()))
+    );
+    if (!alreadySeated && inputName) {
       const freeSeat = COLORS.find((c) => !seats[c]);
       if (freeSeat) {
         await update(ref(db, `rooms/${code}/seats`), {
@@ -433,10 +446,13 @@ function enterRoom(code) {
   });
 }
 
-// Permette a un giocatore di sedersi in un posto libero (o cambiare posto se libero)
+// Permette a un giocatore di sedersi in un posto libero
 async function claimSeat(seatColor) {
   if (!currentRoomCode || !roomData || roomData.winner) return;
-  const name = localStorage.getItem("gm_player_name") || "Giocatore";
+  const inputName = document.getElementById("player-name").value.trim();
+  const name = inputName || localStorage.getItem("gm_player_name") || "Giocatore";
+  localStorage.setItem("gm_player_name", name);
+
   const seats = roomData.seats || {};
   if (seats[seatColor]) return;
 
@@ -455,9 +471,14 @@ async function claimSeat(seatColor) {
 async function standUpFromSeat(seatColor) {
   if (!currentRoomCode || !roomData || roomData.winner) return;
   const seats = roomData.seats || {};
-  if (!seats[seatColor] || seats[seatColor].id !== myPlayerId) return;
+  const seatObj = seats[seatColor];
+  if (!seatObj) return;
 
-  const leavingName = seats[seatColor].name || "Un giocatore";
+  const savedName = (localStorage.getItem("gm_player_name") || "").trim().toLowerCase();
+  const isOwner = seatObj.id === myPlayerId || (savedName && seatObj.name && seatObj.name.trim().toLowerCase() === savedName);
+  if (!isOwner) return;
+
+  const leavingName = seatObj.name || "Un giocatore";
   selectedPieceKey = null;
 
   const newLogs = [...(roomData.logs || []).slice(-29), `${leavingName} si è alzato dal posto ${COLOR_NAMES[seatColor]} (posto ora libero).`];
@@ -466,7 +487,7 @@ async function standUpFromSeat(seatColor) {
 }
 
 // ============================================================================
-// 5. RENDERING TAVOLIERE SVG INTERATTIVO (CON VISTA ORIENTATA AL GIOCATORE)
+// 5. RENDERING TAVOLIERE SVG INTERATTIVO (FEDELE ALL'ORIGINALE + VISTA RUOTATA)
 // ============================================================================
 function updateUI() {
   if (!roomData) return;
@@ -478,6 +499,8 @@ function updateUI() {
   const mustCapture = validMovesForTurn.length > 0 && validMovesForTurn[0].type === "capture";
 
   const seats = roomData.seats || {};
+  const savedName = (localStorage.getItem("gm_player_name") || "").trim().toLowerCase();
+
   for (const c of COLORS) {
     const slotEl = document.getElementById(`slot-${c}`);
     const nameEl = document.getElementById(`name-${c}`);
@@ -487,11 +510,11 @@ function updateUI() {
     slotEl.classList.toggle("active-turn", !roomData.winner && roomData.turn === c);
 
     if (seats[c]) {
-      const isMine = seats[c].id === myPlayerId;
-      nameEl.textContent = seats[c].name + (isMine ? " (Tu)" : "");
+      const isMe = seats[c].id === myPlayerId || (savedName && seats[c].name && seats[c].name.trim().toLowerCase() === savedName);
+      nameEl.textContent = seats[c].name + (isMe ? " (Tu)" : "");
       seatBtn.classList.add("hidden");
       if (standBtn) {
-        standBtn.classList.toggle("hidden", !isMine || Boolean(roomData.winner));
+        standBtn.classList.toggle("hidden", !isMe || Boolean(roomData.winner));
       }
     } else {
       nameEl.textContent = "Posto libero";
@@ -521,7 +544,7 @@ function updateUI() {
   }
 
   if (!mySeat) {
-    helperText.textContent = "Sei alzato dal tavolo (modalità spettatore). Clicca 'Siediti' su un posto libero per giocare.";
+    helperText.textContent = "Stai assistendo come spettatore (o sei alzato dal tavolo). Clicca 'Siediti' su un posto libero per giocare.";
   } else if (isMyTurn) {
     helperText.textContent = selectedPieceKey
       ? "Clicca su una casella di destinazione evidenziata in verde per completare la mossa."
@@ -529,7 +552,7 @@ function updateUI() {
           ? "Hai una presa obbligatoria! Clicca su uno dei tuoi pezzi evidenziati."
           : "Clicca su uno dei tuoi pezzi evidenziati per vedere dove può muovere.");
   } else {
-    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]} (la tua Base Casa è orientata in basso). Attendi la mossa degli avversari.`;
+    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]}. Attendi la mossa degli avversari.`;
   }
 
   btnCancelSelection.classList.toggle("hidden", !selectedPieceKey);
@@ -561,7 +584,7 @@ function renderBoardSVG(board, isMyTurn, mySeat) {
   hexBoardSvg.innerHTML = "";
   const ns = "http://www.w3.org/2000/svg";
 
-  // Ruota l'intero tavoliere in modo che la Base Casa del giocatore seduto sia in basso
+  // Ruota la vista in modo che la Base Casa del giocatore sia sempre in basso davanti a lui
   const viewRot = getViewRotationDeg(mySeat);
   const rootGroup = document.createElementNS(ns, "g");
   if (viewRot !== 0) {
@@ -608,6 +631,14 @@ function renderBoardSVG(board, isMyTurn, mySeat) {
 
     const lx = mx + nx * (inOff + 9);
     const ly = my + ny * (inOff + 9);
+
+    // Mantiene le etichette sempre leggibili (mai capovolte a testa in giù)
+    let effectiveRot = s.rot;
+    const totalAngle = (((s.rot + viewRot) % 360) + 360) % 360;
+    if (totalAngle > 95 && totalAngle < 265) {
+      effectiveRot += 180;
+    }
+
     const txt = document.createElementNS(ns, "text");
     txt.setAttribute("x", lx);
     txt.setAttribute("y", ly);
@@ -616,7 +647,7 @@ function renderBoardSVG(board, isMyTurn, mySeat) {
     txt.setAttribute("font-weight", "bold");
     txt.setAttribute("text-anchor", "middle");
     txt.setAttribute("dominant-baseline", "central");
-    txt.setAttribute("transform", `rotate(${s.rot}, ${lx}, ${ly})`);
+    txt.setAttribute("transform", `rotate(${effectiveRot}, ${lx}, ${ly})`);
     txt.textContent = s.label;
     rootGroup.appendChild(txt);
   }
