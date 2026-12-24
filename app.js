@@ -1,6 +1,17 @@
-// GRANDE MAESTRO — Online 3 Giocatori (Scacchiera Esagonale SVG)
-// Colori: W (BIANCO), G (GRIGIO), B (NERO) — Ordine orario: W -> G -> B -> W
-// Dame contraddistinte graficamente da una stella a sei punte rossa.
+// GRANDE MAESTRO — Online 3 Giocatori con Firebase Realtime Database (grande-maestro-online)
+// Partite persistenti non cancellabili/resettabili, posti liberabili ("Alzati" / "Siediti")
+// e Dame contraddistinte graficamente da una stella a sei punte rossa.
+
+// Configurazione Firebase (progetto: grande-maestro-online)
+// Nota: se il tuo Realtime Database è su server europeo, cambia databaseURL in:
+// "https://grande-maestro-online-default-rtdb.europe-west1.firebasedatabase.app"
+const firebaseConfig = {
+  projectId: "grande-maestro-online",
+  databaseURL: "https://grande-maestro-online-default-rtdb.firebaseio.com"
+};
+
+let db = null;
+let roomRef = null;
 
 const PLAYERS = ['W', 'G', 'B'];
 const PLAYER_NAMES = {
@@ -8,7 +19,7 @@ const PLAYER_NAMES = {
   G: 'GRIGIO',
   B: 'NERO'
 };
-// Bersaglio in senso orario
+// Bersaglio in senso orario: Bianco -> Grigio -> Nero -> Bianco
 const TARGET_OF = {
   W: 'G',
   G: 'B',
@@ -20,58 +31,48 @@ const PIECE_DAMA = 'DAMA';
 const PIECE_KING = 'KING';
 
 const MAX_ROUNDS = 90;
-const HEX_RADIUS = 5; // Griglia esagonale assiale di raggio 5 (91 caselle)
+const HEX_RADIUS = 5;
 const HEX_SIZE = 32;
 const BOARD_CENTER_X = 360;
 const BOARD_CENTER_Y = 345;
 
-// Configurazione ICE/STUN per connettere giocatori anche sotto rete 4G/5G o router diversi
-const PEER_CONFIG = {
-  debug: 1,
-  config: {
-    iceServers: [
-      { urls: 'stun:stun.l.google.com:19302' },
-      { urls: 'stun:stun1.l.google.com:19302' },
-      { urls: 'stun:stun2.l.google.com:19302' },
-      { urls: 'stun:global.stun.twilio.com:3478' }
-    ]
+// Identificativo persistente del giocatore su questo dispositivo
+const MY_CLIENT_ID = (() => {
+  let id = localStorage.getItem('gm_client_uid');
+  if (!id) {
+    id = 'user_' + Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
+    localStorage.setItem('gm_client_uid', id);
   }
-};
+  return id;
+})();
 
-// Stato condiviso della partita
+// Stato sincronizzato dal cloud
 let gameState = {
-  pieces: {}, // key "q,r" -> { owner: 'W'|'G'|'B', type: 'PAWN'|'DAMA'|'KING' }
+  pieces: {},
   turn: 'W',
   round: 1,
-  seats: { W: null, G: null, B: null }, // { peerId, name }
+  seats: { W: null, G: null, B: null },
   eliminated: { W: false, G: false, B: false },
   ranking: [],
   logs: [],
   gameOver: false,
-  endReason: ''
+  endReason: '',
+  multiCaptureKey: null
 };
 
-// Stato locale client
-let peer = null;
-let isHost = false;
 let roomCode = '';
-let myPeerId = '';
 let myName = '';
 let mySeat = null; // 'W' | 'G' | 'B' | null
-let hostConn = null;
-let clientConns = [];
 
 let selectedKey = null;
 let legalMovesCache = [];
 let pieceValidMoves = [];
-let multiCaptureKey = null;
 
-// Riferimenti DOM (allineati a index.html e style.css)
+// Riferimenti DOM
 const lobbyScreen = document.getElementById('lobby-screen');
 const gameScreen = document.getElementById('game-screen');
 const headerRoomCode = document.getElementById('header-room-code');
 const copyRoomBtn = document.getElementById('copy-room-btn');
-const leaveRoomBtn = document.getElementById('leave-room-btn');
 
 const playerNameInput = document.getElementById('player-name-input');
 const hostColorSelect = document.getElementById('host-color-select');
@@ -89,11 +90,9 @@ const statusMessage = document.getElementById('status-message');
 const moveLogEl = document.getElementById('move-log');
 
 const cancelSelectionBtn = document.getElementById('cancel-selection-btn');
-const rematchBtn = document.getElementById('rematch-btn');
 const gameoverModal = document.getElementById('gameover-modal');
 const gameoverReason = document.getElementById('gameover-reason');
 const gameoverRanking = document.getElementById('gameover-ranking');
-const modalRematchBtn = document.getElementById('modal-rematch-btn');
 
 // --- GEOMETRIA ESAGONALE ASSIALE (q, r) ---
 
@@ -148,29 +147,43 @@ function hexPolygonPoints(cx, cy, size) {
 }
 
 function cellColorIndex(q, r) {
-  // 3 colori armonici per la scacchiera esagonale
   return (((q - r) % 3) + 3) % 3;
 }
 
-// --- INIZIALIZZAZIONE E EVENTI ---
+// --- INIZIALIZZAZIONE FIREBASE & EVENTI ---
 
 window.addEventListener('DOMContentLoaded', () => {
+  initFirebase();
+
   const savedName = localStorage.getItem('gm_hex_name');
   if (savedName && playerNameInput) playerNameInput.value = savedName;
 
   const savedRoom = localStorage.getItem('gm_hex_room');
   if (savedRoom && joinCodeInput) joinCodeInput.value = savedRoom;
 
+  bindEvents();
+
   const params = new URLSearchParams(window.location.search);
   const urlRoom = params.get('room');
   if (urlRoom && joinCodeInput) {
     const clean = urlRoom.trim().toUpperCase().slice(0, 5);
     joinCodeInput.value = clean;
-    setLobbyStatus(`Codice stanza ${clean} caricato dal link. Inserisci il tuo nome e clicca "Entra nella Stanza".`);
+    myName = getPlayerName();
+    connectToRoom(clean, false, null);
   }
-
-  bindEvents();
 });
+
+function initFirebase() {
+  try {
+    if (!firebase.apps.length) {
+      firebase.initializeApp(firebaseConfig);
+    }
+    db = firebase.database();
+    setLobbyStatus('Connesso al cloud Firebase (grande-maestro-online).');
+  } catch (err) {
+    showLobbyError('Errore inizializzazione Firebase: ' + err.message);
+  }
+}
 
 function bindEvents() {
   createRoomBtn.addEventListener('click', () => {
@@ -178,55 +191,51 @@ function bindEvents() {
     myName = getPlayerName();
     const chosenSeat = hostColorSelect.value || 'W';
     const code = generateRoomCode(5);
-    createHostRoom(code, chosenSeat);
+    connectToRoom(code, true, chosenSeat);
   });
 
   joinRoomBtn.addEventListener('click', () => {
     hideLobbyError();
     const code = (joinCodeInput.value || '').trim().toUpperCase();
     if (code.length < 4) {
-      showLobbyError('Inserisci un codice stanza valido a 5 caratteri (es. K7M2P).');
+      showLobbyError('Inserisci un codice stanza valido a 5 caratteri (es. CA6WL).');
       return;
     }
     myName = getPlayerName();
-    joinClientRoom(code);
+    connectToRoom(code, false, null);
   });
 
   copyRoomBtn.addEventListener('click', () => {
     if (!roomCode) return;
     const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomCode)}`;
     navigator.clipboard.writeText(shareUrl).then(() => {
-      statusMessage.textContent = `Link stanza copiato! Invialo ai tuoi amici: ${shareUrl}`;
+      statusMessage.textContent = `Link stanza copiato! Condividilo con i tuoi amici: ${shareUrl}`;
     }).catch(() => {
       statusMessage.textContent = `Codice stanza: ${roomCode}`;
     });
   });
 
-  leaveRoomBtn.addEventListener('click', () => {
-    leaveRoom();
-  });
-
+  // Pulsante "Siediti"
   document.querySelectorAll('.btn-seat').forEach(btn => {
     btn.addEventListener('click', () => {
       const seat = btn.dataset.seat;
-      requestSeatChange(seat);
+      sitAtSeat(seat);
+    });
+  });
+
+  // Pulsante "Alzati"
+  document.querySelectorAll('.btn-stand').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const seat = btn.dataset.seat;
+      standUpFromSeat(seat);
     });
   });
 
   cancelSelectionBtn.addEventListener('click', () => {
-    if (multiCaptureKey) return;
+    if (gameState.multiCaptureKey) return;
     selectedKey = null;
     pieceValidMoves = [];
     renderAll();
-  });
-
-  rematchBtn.addEventListener('click', () => {
-    requestRematch();
-  });
-
-  modalRematchBtn.addEventListener('click', () => {
-    gameoverModal.classList.add('hidden');
-    requestRematch();
   });
 }
 
@@ -262,326 +271,198 @@ function hideLobbyError() {
   lobbyError.classList.add('hidden');
 }
 
-// --- RETE PEERJS (HOST & CLIENT) ---
+// --- CONNESSIONE PERSISTENTE ALLA STANZA SU FIREBASE ---
 
-function destroyNetwork() {
-  if (hostConn) {
-    try { hostConn.close(); } catch (_) {}
-    hostConn = null;
-  }
-  clientConns.forEach(c => {
-    try { c.close(); } catch (_) {}
-  });
-  clientConns = [];
-  if (peer) {
-    try { peer.destroy(); } catch (_) {}
-    peer = null;
-  }
-}
-
-function createHostRoom(code, chosenSeat) {
-  destroyNetwork();
-  if (typeof Peer === 'undefined') {
-    showLobbyError('Libreria PeerJS non caricata. Verifica la connessione Internet.');
+async function connectToRoom(code, isCreating, chosenSeat) {
+  if (!db) {
+    showLobbyError('Database non connesso. Ricarica la pagina.');
     return;
   }
 
-  isHost = true;
-  roomCode = code;
-  localStorage.setItem('gm_hex_room', code);
   createRoomBtn.disabled = true;
   joinRoomBtn.disabled = true;
-  setLobbyStatus(`Creazione stanza ${code} in corso...`);
+  setLobbyStatus(isCreating ? `Creazione stanza ${code}...` : `Ricerca stanza ${code} nel cloud...`);
 
-  peer = new Peer(`GMHEX-${code}`, PEER_CONFIG);
+  const candidateRef = db.ref(`rooms/${code}`);
 
-  peer.on('open', (id) => {
-    myPeerId = id;
-    createRoomBtn.disabled = false;
-    joinRoomBtn.disabled = false;
+  try {
+    const snapshot = await candidateRef.once('value');
+    const exists = snapshot.exists();
 
-    resetMatchState();
-    gameState.seats[chosenSeat] = { peerId: myPeerId, name: myName };
-    mySeat = chosenSeat;
-    pushLog(`${myName} ha creato la stanza (${PLAYER_NAMES[chosenSeat]}).`);
-
-    switchToGameScreen();
-    renderAll();
-  });
-
-  peer.on('connection', (conn) => {
-    clientConns.push(conn);
-
-    conn.on('open', () => {
-      conn.send({ type: 'STATE_SYNC', state: gameState });
-    });
-
-    conn.on('data', (payload) => {
-      handleClientPacket(conn, payload);
-    });
-
-    conn.on('close', () => {
-      clientConns = clientConns.filter(c => c !== conn);
-      let changed = false;
-      for (const s of PLAYERS) {
-        if (gameState.seats[s] && gameState.seats[s].peerId === conn.peer) {
-          pushLog(`${gameState.seats[s].name} (${PLAYER_NAMES[s]}) ha lasciato il tavolo.`);
-          gameState.seats[s] = null;
-          changed = true;
-        }
+    if (isCreating) {
+      if (exists) {
+        createRoomBtn.disabled = false;
+        joinRoomBtn.disabled = false;
+        showLobbyError(`Il codice ${code} esiste già. Riprova.`);
+        return;
       }
-      if (changed) {
-        broadcastGameState();
-        renderAll();
-      }
-    });
-  });
 
-  peer.on('error', (err) => {
-    createRoomBtn.disabled = false;
-    joinRoomBtn.disabled = false;
-    if (err.type === 'unavailable-id') {
-      showLobbyError(`Il codice ${code} è già in uso. Riprova a creare una nuova stanza.`);
+      const initialState = createInitialMatchState();
+      initialState.seats[chosenSeat] = { uid: MY_CLIENT_ID, name: myName };
+      initialState.logs = [`${myName} ha creato la stanza (${PLAYER_NAMES[chosenSeat]}).`];
+
+      await candidateRef.set(initialState);
+      attachRoomListener(candidateRef, code);
     } else {
-      showLobbyError(`Errore di rete (${err.type}). Riprova tra qualche secondo.`);
+      if (!exists) {
+        createRoomBtn.disabled = false;
+        joinRoomBtn.disabled = false;
+        showLobbyError(`La stanza "${code}" non esiste nel database. Controlla il codice e riprova.`);
+        return;
+      }
+
+      attachRoomListener(candidateRef, code);
     }
-  });
+  } catch (err) {
+    createRoomBtn.disabled = false;
+    joinRoomBtn.disabled = false;
+    showLobbyError(`Errore di accesso al database (${err.message}). Verifica le regole di Firebase.`);
+  }
 }
 
-function joinClientRoom(code) {
-  destroyNetwork();
-  if (typeof Peer === 'undefined') {
-    showLobbyError('Libreria PeerJS non caricata. Verifica la connessione Internet.');
-    return;
-  }
-
-  isHost = false;
+function attachRoomListener(ref, code) {
+  roomRef = ref;
   roomCode = code;
   localStorage.setItem('gm_hex_room', code);
-  createRoomBtn.disabled = true;
-  joinRoomBtn.disabled = true;
-  setLobbyStatus(`Connessione alla stanza ${code} in corso...`);
 
-  peer = new Peer(PEER_CONFIG);
-
-  const connectTimeout = setTimeout(() => {
-    if (!hostConn || !hostConn.open) {
-      createRoomBtn.disabled = false;
-      joinRoomBtn.disabled = false;
-      showLobbyError(`Impossibile raggiungere la stanza ${code}. Controlla che il codice sia esatto e che chi ha creato la stanza abbia la pagina aperta.`);
-    }
-  }, 12000);
-
-  peer.on('open', (id) => {
-    myPeerId = id;
-    hostConn = peer.connect(`GMHEX-${code}`, { reliable: true });
-
-    hostConn.on('open', () => {
-      clearTimeout(connectTimeout);
-      createRoomBtn.disabled = false;
-      joinRoomBtn.disabled = false;
-      mySeat = null;
-      switchToGameScreen();
-      hostConn.send({ type: 'AUTO_JOIN_SEAT', peerId: myPeerId, name: myName });
-    });
-
-    hostConn.on('data', (payload) => {
-      if (!payload || typeof payload !== 'object') return;
-      if (payload.type === 'STATE_SYNC') {
-        gameState = payload.state;
-        syncLocalSeat();
-        renderAll();
-      }
-    });
-
-    hostConn.on('close', () => {
-      statusMessage.textContent = 'Connessione con la stanza interrotta.';
-    });
-
-    hostConn.on('error', (err) => {
-      clearTimeout(connectTimeout);
-      createRoomBtn.disabled = false;
-      joinRoomBtn.disabled = false;
-      showLobbyError(`Errore connessione verso ${code}: ${err}`);
-    });
-  });
-
-  peer.on('error', (err) => {
-    clearTimeout(connectTimeout);
-    createRoomBtn.disabled = false;
-    joinRoomBtn.disabled = false;
-    showLobbyError(`Errore PeerJS (${err.type}). Verifica il codice stanza e riprova.`);
-  });
-}
-
-function handleClientPacket(conn, payload) {
-  if (!isHost || !payload || typeof payload !== 'object') return;
-
-  if (payload.type === 'AUTO_JOIN_SEAT') {
-    const freeSeat = PLAYERS.find(s => !gameState.seats[s]);
-    if (freeSeat) {
-      gameState.seats[freeSeat] = { peerId: payload.peerId, name: payload.name };
-      pushLog(`${payload.name} si è seduto al posto ${PLAYER_NAMES[freeSeat]}.`);
-    } else {
-      pushLog(`${payload.name} è entrato come spettatore.`);
-    }
-    broadcastGameState();
-    renderAll();
-  } else if (payload.type === 'SIT_SEAT') {
-    const targetSeat = payload.seat;
-    if (PLAYERS.includes(targetSeat) && !gameState.seats[targetSeat]) {
-      for (const s of PLAYERS) {
-        if (gameState.seats[s] && gameState.seats[s].peerId === payload.peerId) {
-          gameState.seats[s] = null;
-        }
-      }
-      gameState.seats[targetSeat] = { peerId: payload.peerId, name: payload.name };
-      pushLog(`${payload.name} si è seduto al posto ${PLAYER_NAMES[targetSeat]}.`);
-      broadcastGameState();
-      renderAll();
-    }
-  } else if (payload.type === 'SUBMIT_MOVE') {
-    const currentSeat = gameState.seats[gameState.turn];
-    if (currentSeat && currentSeat.peerId === payload.peerId) {
-      processMoveOnHost(payload.move);
-    }
-  } else if (payload.type === 'REMATCH') {
-    const preservedSeats = { ...gameState.seats };
-    resetMatchState();
-    gameState.seats = preservedSeats;
-    pushLog('Nuova partita (rivincita) iniziata!');
-    broadcastGameState();
-    renderAll();
-  }
-}
-
-function broadcastGameState() {
-  if (!isHost) return;
-  clientConns.forEach(c => {
-    if (c.open) {
-      c.send({ type: 'STATE_SYNC', state: gameState });
-    }
-  });
-}
-
-function syncLocalSeat() {
-  mySeat = null;
-  for (const s of PLAYERS) {
-    if (gameState.seats[s] && gameState.seats[s].peerId === myPeerId) {
-      mySeat = s;
-      break;
-    }
-  }
-}
-
-function requestSeatChange(seat) {
-  if (isHost) {
-    if (!gameState.seats[seat]) {
-      for (const s of PLAYERS) {
-        if (gameState.seats[s] && gameState.seats[s].peerId === myPeerId) {
-          gameState.seats[s] = null;
-        }
-      }
-      gameState.seats[seat] = { peerId: myPeerId, name: myName };
-      mySeat = seat;
-      pushLog(`${myName} si è seduto al posto ${PLAYER_NAMES[seat]}.`);
-      broadcastGameState();
-      renderAll();
-    }
-  } else if (hostConn && hostConn.open) {
-    hostConn.send({ type: 'SIT_SEAT', seat, peerId: myPeerId, name: myName });
-  }
-}
-
-function requestRematch() {
-  if (isHost) {
-    const preservedSeats = { ...gameState.seats };
-    resetMatchState();
-    gameState.seats = preservedSeats;
-    pushLog('Nuova partita (rivincita) iniziata!');
-    broadcastGameState();
-    renderAll();
-  } else if (hostConn && hostConn.open) {
-    hostConn.send({ type: 'REMATCH' });
-  }
-}
-
-function switchToGameScreen() {
   lobbyScreen.classList.add('hidden');
   gameScreen.classList.remove('hidden');
   headerRoomCode.textContent = roomCode;
   copyRoomBtn.disabled = false;
-  leaveRoomBtn.classList.remove('hidden');
 
   const newUrl = `${window.location.pathname}?room=${encodeURIComponent(roomCode)}`;
   window.history.replaceState({}, '', newUrl);
+
+  roomRef.on('value', (snap) => {
+    const data = snap.val();
+    if (!data) return;
+
+    // Normalizza i campi che Firebase omette se vuoti
+    gameState = {
+      pieces: data.pieces || {},
+      turn: data.turn || 'W',
+      round: data.round || 1,
+      seats: {
+        W: (data.seats && data.seats.W) || null,
+        G: (data.seats && data.seats.G) || null,
+        B: (data.seats && data.seats.B) || null
+      },
+      eliminated: {
+        W: Boolean(data.eliminated && data.eliminated.W),
+        G: Boolean(data.eliminated && data.eliminated.G),
+        B: Boolean(data.eliminated && data.eliminated.B)
+      },
+      ranking: Array.isArray(data.ranking) ? data.ranking : [],
+      logs: Array.isArray(data.logs) ? data.logs : [],
+      gameOver: Boolean(data.gameOver),
+      endReason: data.endReason || '',
+      multiCaptureKey: data.multiCaptureKey || null
+    };
+
+    // Verifica se questo dispositivo è già seduto a un posto (per nome o uid)
+    mySeat = null;
+    for (const s of PLAYERS) {
+      const seatObj = gameState.seats[s];
+      if (seatObj && (seatObj.uid === MY_CLIENT_ID || seatObj.name === myName)) {
+        mySeat = s;
+        break;
+      }
+    }
+
+    if (gameState.multiCaptureKey && mySeat === gameState.turn) {
+      selectedKey = gameState.multiCaptureKey;
+      legalMovesCache = computeLegalMoves(gameState.turn);
+      pieceValidMoves = legalMovesCache.filter(m => m.from === selectedKey);
+    } else if (mySeat !== gameState.turn) {
+      selectedKey = null;
+      pieceValidMoves = [];
+    }
+
+    renderAll();
+  });
 }
 
-function leaveRoom() {
-  destroyNetwork();
-  roomCode = '';
-  mySeat = null;
+// --- GESTIONE POSTI AL TAVOLO ("SIEDITI" / "ALZATI") ---
+
+function sitAtSeat(seatColor) {
+  if (!roomRef || gameState.eliminated[seatColor]) return;
+
+  roomRef.transaction((current) => {
+    if (!current) return current;
+    if (!current.seats) current.seats = { W: null, G: null, B: null };
+
+    // Se il posto è già occupato da qualcun altro, annulla
+    if (current.seats[seatColor] && current.seats[seatColor].uid !== MY_CLIENT_ID) {
+      return;
+    }
+
+    // Libera eventuale altro posto occupato dallo stesso giocatore
+    for (const s of PLAYERS) {
+      if (current.seats[s] && current.seats[s].uid === MY_CLIENT_ID) {
+        current.seats[s] = null;
+      }
+    }
+
+    current.seats[seatColor] = { uid: MY_CLIENT_ID, name: myName };
+    if (!Array.isArray(current.logs)) current.logs = [];
+    current.logs.unshift(`${myName} si è seduto al posto ${PLAYER_NAMES[seatColor]}.`);
+    if (current.logs.length > 50) current.logs.pop();
+
+    return current;
+  });
+}
+
+function standUpFromSeat(seatColor) {
+  if (!roomRef) return;
+
+  roomRef.transaction((current) => {
+    if (!current || !current.seats || !current.seats[seatColor]) return current;
+
+    const occupant = current.seats[seatColor];
+    if (occupant.uid !== MY_CLIENT_ID && occupant.name !== myName) {
+      return;
+    }
+
+    current.seats[seatColor] = null;
+    if (!Array.isArray(current.logs)) current.logs = [];
+    current.logs.unshift(`${occupant.name} si è alzato dal posto ${PLAYER_NAMES[seatColor]} (posto ora libero).`);
+    if (current.logs.length > 50) current.logs.pop();
+
+    return current;
+  });
+
   selectedKey = null;
   pieceValidMoves = [];
-  multiCaptureKey = null;
-  gameoverModal.classList.add('hidden');
-
-  gameScreen.classList.add('hidden');
-  lobbyScreen.classList.remove('hidden');
-  headerRoomCode.textContent = '----';
-  copyRoomBtn.disabled = true;
-  leaveRoomBtn.classList.add('hidden');
-  window.history.replaceState({}, '', window.location.pathname);
-  setLobbyStatus('Sei uscito dalla stanza.');
 }
 
 // --- POSIZIONAMENTO INIZIALE DEI 3 SCHIERAMENTI ---
 
-function resetMatchState() {
+function createInitialMatchState() {
   const pieces = {};
 
-  // Schieramento BIANCO (W) - settore sud (r >= 3)
-  for (const cell of ALL_CELLS) {
-    const { q, r, key } = cell;
-    // BIANCO (sud: r >= 3)
-    if (r >= 3) {
-      const isKing = (q === -2 && r === 5);
-      pieces[key] = { owner: 'W', type: isKing ? PIECE_KING : PIECE_PAWN };
-    }
-    // GRIGIO (nord-ovest: q <= -3)
-    else if (q <= -3) {
-      const isKing = (q === -5 && r === 2);
-      pieces[key] = { owner: 'G', type: isKing ? PIECE_KING : PIECE_PAWN };
-    }
-    // NERO (nord-est: q + r <= -3 && q >= 0 && r <= -1) -> vertice (5, -5) e adiacenti
-    else if (q - r >= 6 || (q >= 3 && r <= -2)) {
-      // Settore nord-est simmetrico: s = -q - r <= -3
-    }
-  }
-
-  // Costruzione simmetrica esatta dei 3 settori ai vertici dell'esagono:
-  // Vertice Sud (W): r >= 3 (15 caselle) -> Re in (-3, 5) o (-2, 5)
-  // Vertice Nord-Ovest (G): q <= -3 (15 caselle) -> Re in (-5, 3)
-  // Vertice Nord-Est (B): s = -q - r <= -3  <=> q + r >= 3 (15 caselle) -> Re in (5, -2)
-  const cleanPieces = {};
   for (const cell of ALL_CELLS) {
     const { q, r, key } = cell;
     const s = -q - r;
 
+    // BIANCO (W) - settore sud
     if (r >= 3) {
       const isKing = (q === -3 && r === 5);
-      cleanPieces[key] = { owner: 'W', type: isKing ? PIECE_KING : PIECE_PAWN };
-    } else if (q <= -3) {
+      pieces[key] = { owner: 'W', type: isKing ? PIECE_KING : PIECE_PAWN };
+    }
+    // GRIGIO (G) - settore nord-ovest
+    else if (q <= -3) {
       const isKing = (q === -5 && r === 3);
-      cleanPieces[key] = { owner: 'G', type: isKing ? PIECE_KING : PIECE_PAWN };
-    } else if (s <= -3) {
+      pieces[key] = { owner: 'G', type: isKing ? PIECE_KING : PIECE_PAWN };
+    }
+    // NERO (B) - settore nord-est
+    else if (s <= -3) {
       const isKing = (q === 5 && r === -2);
-      cleanPieces[key] = { owner: 'B', type: isKing ? PIECE_KING : PIECE_PAWN };
+      pieces[key] = { owner: 'B', type: isKing ? PIECE_KING : PIECE_PAWN };
     }
   }
 
-  gameState = {
-    pieces: cleanPieces,
+  return {
+    pieces,
     turn: 'W',
     round: 1,
     seats: { W: null, G: null, B: null },
@@ -589,20 +470,12 @@ function resetMatchState() {
     ranking: [],
     logs: [],
     gameOver: false,
-    endReason: ''
+    endReason: '',
+    multiCaptureKey: null
   };
-
-  selectedKey = null;
-  pieceValidMoves = [];
-  multiCaptureKey = null;
 }
 
-function pushLog(msg) {
-  gameState.logs.unshift(msg);
-  if (gameState.logs.length > 50) gameState.logs.pop();
-}
-
-// --- REGOLE DI MOVIMENTO E CATTURA (BERSAGLIO IN SENSO ORARIO) ---
+// --- REGOLE DI MOVIMENTO E PRESA OBBLIGATORIA (BERSAGLIO IN SENSO ORARIO) ---
 
 function computeLegalMoves(owner) {
   if (gameState.gameOver || gameState.eliminated[owner]) return [];
@@ -612,7 +485,7 @@ function computeLegalMoves(owner) {
   let quiets = [];
 
   for (const [key, piece] of Object.entries(gameState.pieces)) {
-    if (piece.owner !== owner) continue;
+    if (!piece || piece.owner !== owner) continue;
     const pCaps = getCapturesForPiece(key, piece, targetOwner);
     if (pCaps.length > 0) {
       captures.push(...pCaps);
@@ -625,10 +498,9 @@ function computeLegalMoves(owner) {
 }
 
 function getForwardDirs(owner) {
-  // Direzioni di avanzamento per le pedine semplici verso i settori avversari
   if (owner === 'W') return [{ dq: 0, dr: -1 }, { dq: 1, dr: -1 }, { dq: -1, dr: 0 }];
   if (owner === 'G') return [{ dq: 1, dr: 0 }, { dq: 1, dr: -1 }, { dq: 0, dr: 1 }];
-  return [{ dq: -1, dr: 1 }, { dq: -1, dr: 0 }, { dq: 0, dr: 1 }]; // B
+  return [{ dq: -1, dr: 1 }, { dq: -1, dr: 0 }, { dq: 0, dr: 1 }];
 }
 
 function isPromotionHex(owner, q, r) {
@@ -645,18 +517,14 @@ function getQuietMovesForPiece(fromKey, piece) {
 
   if (piece.type === PIECE_PAWN) {
     for (const d of getForwardDirs(piece.owner)) {
-      const nq = q + d.dq;
-      const nr = r + d.dr;
-      const nKey = toKey(nq, nr);
+      const nKey = toKey(q + d.dq, r + d.dr);
       if (CELL_SET.has(nKey) && !gameState.pieces[nKey]) {
         moves.push({ from: fromKey, to: nKey, capture: null });
       }
     }
   } else if (piece.type === PIECE_KING) {
     for (const d of HEX_DIRS) {
-      const nq = q + d.dq;
-      const nr = r + d.dr;
-      const nKey = toKey(nq, nr);
+      const nKey = toKey(q + d.dq, r + d.dr);
       if (CELL_SET.has(nKey) && !gameState.pieces[nKey]) {
         moves.push({ from: fromKey, to: nKey, capture: null });
       }
@@ -682,17 +550,12 @@ function getCapturesForPiece(fromKey, piece, targetOwner) {
 
   if (piece.type === PIECE_PAWN || piece.type === PIECE_KING) {
     for (const d of HEX_DIRS) {
-      const mq = q + d.dq;
-      const mr = r + d.dr;
-      const lq = q + 2 * d.dq;
-      const lr = r + 2 * d.dr;
-      const mKey = toKey(mq, mr);
-      const lKey = toKey(lq, lr);
+      const mKey = toKey(q + d.dq, r + d.dr);
+      const lKey = toKey(q + 2 * d.dq, r + 2 * d.dr);
 
       if (CELL_SET.has(lKey) && !gameState.pieces[lKey]) {
         const victim = gameState.pieces[mKey];
         if (victim && victim.owner === targetOwner) {
-          // Una pedina semplice può catturare solo altre pedine semplici
           if (piece.type === PIECE_PAWN && victim.type !== PIECE_PAWN) continue;
           captures.push({ from: fromKey, to: lKey, capture: mKey });
         }
@@ -725,103 +588,105 @@ function getCapturesForPiece(fromKey, piece, targetOwner) {
   return captures;
 }
 
-function processMoveOnHost(move) {
-  const piece = gameState.pieces[move.from];
-  if (!piece || piece.owner !== gameState.turn) return;
+function commitMoveToFirebase(move) {
+  if (!roomRef) return;
 
-  delete gameState.pieces[move.from];
-  gameState.pieces[move.to] = piece;
+  roomRef.transaction((current) => {
+    if (!current || current.gameOver) return current;
+    if (current.turn !== mySeat) return;
 
-  let captureLabel = '';
-  if (move.capture) {
-    const victim = gameState.pieces[move.capture];
-    delete gameState.pieces[move.capture];
-    if (victim) {
-      const vType = victim.type === PIECE_KING ? 'RE' : victim.type === PIECE_DAMA ? 'Dama' : 'pedina';
-      captureLabel = ` x ${vType} ${PLAYER_NAMES[victim.owner]}`;
+    const pieces = current.pieces || {};
+    const piece = pieces[move.from];
+    if (!piece || piece.owner !== mySeat) return;
+
+    delete pieces[move.from];
+    pieces[move.to] = piece;
+
+    let captureText = '';
+    if (move.capture && pieces[move.capture]) {
+      const victim = pieces[move.capture];
+      delete pieces[move.capture];
+      const vLabel = victim.type === PIECE_KING ? 'RE' : victim.type === PIECE_DAMA ? 'Dama' : 'pedina';
+      captureText = ` x ${vLabel} ${PLAYER_NAMES[victim.owner]}`;
     }
-  }
 
-  let promoted = false;
-  const dest = parseKey(move.to);
-  if (piece.type === PIECE_PAWN && isPromotionHex(piece.owner, dest.q, dest.r)) {
-    piece.type = PIECE_DAMA;
-    promoted = true;
-  }
-
-  pushLog(`${PLAYER_NAMES[piece.owner]}: [${move.from}] → [${move.to}]${captureLabel}${promoted ? ' ★ DAMA' : ''}`);
-
-  // Verifica cattura multipla
-  if (move.capture && !promoted) {
-    const furtherCaps = getCapturesForPiece(move.to, piece, TARGET_OF[piece.owner]);
-    if (furtherCaps.length > 0) {
-      multiCaptureKey = move.to;
-      broadcastGameState();
-      renderAll();
-      return;
+    let promoted = false;
+    const dest = parseKey(move.to);
+    if (piece.type === PIECE_PAWN && isPromotionHex(piece.owner, dest.q, dest.r)) {
+      piece.type = PIECE_DAMA;
+      promoted = true;
     }
-  }
 
-  multiCaptureKey = null;
-  advanceTurnAndCheckEnd();
-  broadcastGameState();
-  renderAll();
-}
+    if (!Array.isArray(current.logs)) current.logs = [];
+    current.logs.unshift(`${PLAYER_NAMES[piece.owner]}: [${move.from}] → [${move.to}]${captureText}${promoted ? ' ★ DAMA' : ''}`);
+    if (current.logs.length > 50) current.logs.pop();
 
-function advanceTurnAndCheckEnd() {
-  // Controllo eliminazione Re
-  for (const p of PLAYERS) {
-    if (!gameState.eliminated[p] && !hasKingOnBoard(p)) {
-      gameState.eliminated[p] = true;
-      gameState.ranking.unshift(p);
-      pushLog(`Il Re ${PLAYER_NAMES[p]} è stato catturato! ${PLAYER_NAMES[p]} eliminato.`);
-      for (const [k, piece] of Object.entries(gameState.pieces)) {
-        if (piece.owner === p) {
-          delete gameState.pieces[k];
+    // Controlla cattura multipla
+    if (move.capture && !promoted) {
+      // Sincronizza temporaneamente gameState.pieces per calcolare ulteriori catture
+      gameState.pieces = pieces;
+      const moreCaps = getCapturesForPiece(move.to, piece, TARGET_OF[piece.owner]);
+      if (moreCaps.length > 0) {
+        current.pieces = pieces;
+        current.multiCaptureKey = move.to;
+        return current;
+      }
+    }
+
+    current.multiCaptureKey = null;
+
+    // Controlla eliminazione Re
+    if (!current.eliminated) current.eliminated = { W: false, G: false, B: false };
+    if (!Array.isArray(current.ranking)) current.ranking = [];
+
+    for (const p of PLAYERS) {
+      if (!current.eliminated[p]) {
+        const kingExists = Object.values(pieces).some(item => item && item.owner === p && item.type === PIECE_KING);
+        if (!kingExists) {
+          current.eliminated[p] = true;
+          current.ranking.unshift(p);
+          current.logs.unshift(`Il Re ${PLAYER_NAMES[p]} è stato catturato! ${PLAYER_NAMES[p]} eliminato.`);
+          for (const [k, item] of Object.entries(pieces)) {
+            if (item && item.owner === p) {
+              delete pieces[k];
+            }
+          }
         }
       }
     }
-  }
 
-  const survivors = PLAYERS.filter(p => !gameState.eliminated[p]);
-  if (survivors.length === 1) {
-    const winner = survivors[0];
-    gameState.ranking.unshift(winner);
-    gameState.gameOver = true;
-    const wName = gameState.seats[winner] ? gameState.seats[winner].name : PLAYER_NAMES[winner];
-    gameState.endReason = `Vince ${PLAYER_NAMES[winner]} (${wName})!`;
-    pushLog(`PARTITA TERMINATA: ${gameState.endReason}`);
-    return;
-  }
-
-  // Prossimo turno in ordine orario
-  const curIdx = PLAYERS.indexOf(gameState.turn);
-  for (let i = 1; i <= 3; i++) {
-    const candidate = PLAYERS[(curIdx + i) % 3];
-    if (!gameState.eliminated[candidate]) {
-      if (candidate === 'W') gameState.round += 1;
-      gameState.turn = candidate;
-      break;
+    const activePlayers = PLAYERS.filter(p => !current.eliminated[p]);
+    if (activePlayers.length === 1) {
+      const winner = activePlayers[0];
+      current.ranking.unshift(winner);
+      current.gameOver = true;
+      const wName = (current.seats && current.seats[winner]) ? current.seats[winner].name : PLAYER_NAMES[winner];
+      current.endReason = `Vince ${PLAYER_NAMES[winner]} (${wName})!`;
+      current.logs.unshift(`PARTITA TERMINATA: ${current.endReason}`);
+      current.pieces = pieces;
+      return current;
     }
-  }
 
-  if (gameState.round > MAX_ROUNDS) {
-    gameState.gameOver = true;
-    gameState.endReason = 'Raggiunto il limite di 90 round: Partita Patta!';
-    pushLog(gameState.endReason);
-    return;
-  }
+    // Passa al turno successivo in senso orario
+    const curIdx = PLAYERS.indexOf(current.turn);
+    for (let i = 1; i <= 3; i++) {
+      const nextP = PLAYERS[(curIdx + i) % 3];
+      if (!current.eliminated[nextP]) {
+        if (nextP === 'W') current.round = (current.round || 1) + 1;
+        current.turn = nextP;
+        break;
+      }
+    }
 
-  const nextLegal = computeLegalMoves(gameState.turn);
-  if (nextLegal.length === 0) {
-    gameState.gameOver = true;
-    gameState.endReason = `${PLAYER_NAMES[gameState.turn]} non ha più mosse legali disponibili.`;
-    pushLog(gameState.endReason);
-  }
-}
+    if (current.round > MAX_ROUNDS) {
+      current.gameOver = true;
+      current.endReason = 'Limite di 90 round raggiunto: Partita Patta!';
+      current.logs.unshift(current.endReason);
+    }
 
-function hasKingOnBoard(owner) {
-  return Object.values(gameState.pieces).some(p => p.owner === owner && p.type === PIECE_KING);
+    current.pieces = pieces;
+    return current;
+  });
 }
 
 // --- CLICK SULLE CASELLE ESAGONALI ---
@@ -837,17 +702,13 @@ function handleHexClick(key) {
   if (chosenMove) {
     selectedKey = null;
     pieceValidMoves = [];
-    if (isHost) {
-      processMoveOnHost(chosenMove);
-    } else if (hostConn && hostConn.open) {
-      hostConn.send({ type: 'SUBMIT_MOVE', peerId: myPeerId, move: chosenMove });
-    }
+    commitMoveToFirebase(chosenMove);
     return;
   }
 
   const piece = gameState.pieces[key];
   if (!piece || piece.owner !== mySeat) {
-    if (!multiCaptureKey) {
+    if (!gameState.multiCaptureKey) {
       selectedKey = null;
       pieceValidMoves = [];
       renderAll();
@@ -855,7 +716,7 @@ function handleHexClick(key) {
     return;
   }
 
-  if (multiCaptureKey && multiCaptureKey !== key) return;
+  if (gameState.multiCaptureKey && gameState.multiCaptureKey !== key) return;
 
   selectedKey = key;
   pieceValidMoves = legalMovesCache.filter(m => m.from === key);
@@ -877,18 +738,21 @@ function renderSlots() {
     const slotEl = document.getElementById(`slot-${p}`);
     const nameEl = document.getElementById(`name-${p}`);
     const sitBtn = slotEl ? slotEl.querySelector('.btn-seat') : null;
+    const standBtn = slotEl ? slotEl.querySelector('.btn-stand') : null;
 
     if (slotEl) {
       slotEl.classList.toggle('active-turn', gameState.turn === p && !gameState.gameOver);
     }
 
     const seatData = gameState.seats[p];
+    const isMine = Boolean(seatData && (seatData.uid === MY_CLIENT_ID || seatData.name === myName));
+
     if (nameEl) {
       if (gameState.eliminated[p]) {
         nameEl.textContent = 'ELIMINATO';
         nameEl.style.color = '#dc2626';
       } else if (seatData) {
-        nameEl.textContent = seatData.peerId === myPeerId ? `${seatData.name} (Tu)` : seatData.name;
+        nameEl.textContent = isMine ? `${seatData.name} (Tu)` : seatData.name;
         nameEl.style.color = '#16a34a';
       } else {
         nameEl.textContent = 'Posto libero...';
@@ -897,7 +761,11 @@ function renderSlots() {
     }
 
     if (sitBtn) {
-      sitBtn.classList.toggle('hidden', Boolean(seatData) || gameState.eliminated[p]);
+      sitBtn.classList.toggle('hidden', Boolean(seatData) || gameState.eliminated[p] || gameState.gameOver);
+    }
+
+    if (standBtn) {
+      standBtn.classList.toggle('hidden', !isMine || gameState.eliminated[p] || gameState.gameOver);
     }
   }
 }
@@ -909,7 +777,6 @@ function renderHexBoard() {
   const svgNS = 'http://www.w3.org/2000/svg';
   const cellPalette = ['#f8fafc', '#cbd5e1', '#94a3b8'];
 
-  // 1. Disegna gli esagoni del tavoliere
   for (const cell of ALL_CELLS) {
     const { q, r, key } = cell;
     const { x, y } = hexToPixel(q, r);
@@ -940,7 +807,6 @@ function renderHexBoard() {
     poly.addEventListener('click', () => handleHexClick(key));
     hexBoardSvg.appendChild(poly);
 
-    // Pallino indicatore mossa valida
     if (validMove) {
       const dot = document.createElementNS(svgNS, 'circle');
       dot.setAttribute('cx', x);
@@ -952,8 +818,8 @@ function renderHexBoard() {
     }
   }
 
-  // 2. Disegna i pezzi (Pedina, Dama con stella a sei punte rossa, Re con corona dorata)
   for (const [key, piece] of Object.entries(gameState.pieces)) {
+    if (!piece) continue;
     const { q, r } = parseKey(key);
     const { x, y } = hexToPixel(q, r);
 
@@ -961,7 +827,6 @@ function renderHexBoard() {
     g.style.cursor = 'pointer';
     g.addEventListener('click', () => handleHexClick(key));
 
-    // Evidenziazione pezzi movibili nel turno corrente
     const canMoveThis = mySeat === gameState.turn && piece.owner === mySeat && legalMovesCache.some(m => m.from === key);
     if (canMoveThis) {
       const halo = document.createElementNS(svgNS, 'circle');
@@ -975,7 +840,6 @@ function renderHexBoard() {
       g.appendChild(halo);
     }
 
-    // Disco base della pedina
     const disc = document.createElementNS(svgNS, 'circle');
     disc.setAttribute('cx', x);
     disc.setAttribute('cy', y);
@@ -994,7 +858,7 @@ function renderHexBoard() {
     disc.setAttribute('stroke-width', '2.5');
     g.appendChild(disc);
 
-    // Simbolo distintivo per DAMA: STELLA A SEI PUNTE ROSSA
+    // DAMA: stella a sei punte rossa al centro
     if (piece.type === PIECE_DAMA) {
       const star = document.createElementNS(svgNS, 'polygon');
       star.setAttribute('points', buildSixPointStarPoints(x, y, 13, 6.2));
@@ -1004,7 +868,7 @@ function renderHexBoard() {
       star.setAttribute('stroke-linejoin', 'round');
       g.appendChild(star);
     }
-    // Simbolo distintivo per RE: CORONA DORATA
+    // RE: corona dorata
     else if (piece.type === PIECE_KING) {
       const crown = document.createElementNS(svgNS, 'path');
       crown.setAttribute(
@@ -1022,7 +886,6 @@ function renderHexBoard() {
   }
 }
 
-// Calcola i 12 vertici di una stella a 6 punte centrata in (cx, cy)
 function buildSixPointStarPoints(cx, cy, outerR, innerR) {
   const pts = [];
   for (let i = 0; i < 12; i++) {

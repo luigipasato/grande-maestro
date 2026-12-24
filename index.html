@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GRANDE MAESTRO — Online 3 Giocatori</title>
   <link rel="stylesheet" href="style.css" />
-  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -16,7 +17,6 @@
     <div class="room-badge">
       <span>Stanza: <strong id="header-room-code">----</strong></span>
       <button id="copy-room-btn" class="btn-small" disabled>Copia</button>
-      <button id="leave-room-btn" class="btn-small btn-danger-outline hidden">Esci</button>
     </div>
   </header>
 
@@ -24,7 +24,7 @@
   <section id="lobby-screen" class="lobby-container">
     <div class="card lobby-card">
       <h2>Gioca Online con 2 Amici</h2>
-      <p class="desc">Crea una stanza privata o inserisci il codice condiviso dai tuoi amici. Tutti e 3 i giocatori vedranno il tavoliere aggiornarsi in tempo reale.</p>
+      <p class="desc">Crea una stanza persistente o inserisci il codice di una partita in corso. Le partite restano salvate sul cloud anche chiudendo il browser.</p>
 
       <div class="form-group">
         <label for="player-name-input">Il tuo Nome</label>
@@ -51,13 +51,13 @@
           <div>
             <h3>Unisciti a una Stanza</h3>
             <p>Inserisci il codice a 5 lettere della stanza.</p>
-            <input type="text" id="join-code-input" placeholder="Es. K7M2P" maxlength="5" style="text-transform:uppercase; letter-spacing:2px; font-weight:700;" />
+            <input type="text" id="join-code-input" placeholder="Es. CA6WL" maxlength="5" style="text-transform:uppercase; letter-spacing:2px; font-weight:700;" />
           </div>
           <button id="join-room-btn" class="btn btn-secondary">Entra nella Stanza</button>
         </div>
       </div>
 
-      <div id="lobby-status" class="helper-text" style="margin-top:14px; font-weight:600; color:#2563eb;">In attesa dei giocatori...</div>
+      <div id="lobby-status" class="helper-text" style="margin-top:14px; font-weight:600; color:#2563eb;">Connessione al cloud pronta...</div>
       <div id="lobby-error" class="error-msg hidden"></div>
     </div>
   </section>
@@ -86,6 +86,7 @@
             <div id="name-W" class="player-name-label">Posto libero...</div>
           </div>
           <button class="btn-seat" data-seat="W">Siediti</button>
+          <button class="btn-small btn-danger-outline btn-stand hidden" data-seat="W">Alzati</button>
         </div>
 
         <div id="slot-G" class="player-slot">
@@ -95,6 +96,7 @@
             <div id="name-G" class="player-name-label">Posto libero...</div>
           </div>
           <button class="btn-seat" data-seat="G">Siediti</button>
+          <button class="btn-small btn-danger-outline btn-stand hidden" data-seat="G">Alzati</button>
         </div>
 
         <div id="slot-B" class="player-slot">
@@ -104,6 +106,7 @@
             <div id="name-B" class="player-name-label">Posto libero...</div>
           </div>
           <button class="btn-seat" data-seat="B">Siediti</button>
+          <button class="btn-small btn-danger-outline btn-stand hidden" data-seat="B">Alzati</button>
         </div>
       </div>
 
@@ -112,7 +115,6 @@
         <p id="status-message" class="helper-text">Clicca su un tuo pezzo evidenziato per vedere le mosse disponibili.</p>
         <div class="btn-row">
           <button id="cancel-selection-btn" class="btn btn-outline">Annulla Selezione</button>
-          <button id="rematch-btn" class="btn btn-warning">Nuova Rivincita</button>
         </div>
       </div>
 
@@ -129,7 +131,7 @@
       <h2>Partita Terminata!</h2>
       <p id="gameover-reason">Partita conclusa.</p>
       <div id="gameover-ranking" class="ranking-box"></div>
-      <button id="modal-rematch-btn" class="btn btn-primary">Gioca Ancora (Rivincita)</button>
+      <p class="helper-text" style="margin-top:10px;">Questa partita è conclusa e resta archiviata nel registro della stanza.</p>
     </div>
   </div>
 
