@@ -1,892 +1,86 @@
-// GRANDE MAESTRO — Online 3 Giocatori con Firebase Realtime Database (grande-maestro-online)
-// Server europeo configurato: https://grande-maestro-online-default-rtdb.europe-west1.firebasedatabase.app
-// Partite persistenti non cancellabili/resettabili, posti liberabili ("Alzati" / "Siediti")
-// e Dame contraddistinte graficamente da una stella a sei punte rossa.
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {
+  getDatabase,
+  ref,
+  set,
+  get,
+  update,
+  onValue,
+  off
+} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
+// ============================================================================
+// 1. CONFIGURAZIONE FIREBASE (GRANDE-MAESTRO-ONLINE)
+// ============================================================================
 const firebaseConfig = {
+  apiKey: "AIzaSyBlUH1S8iDV3dx-DTCFh4Zvr-nyArue1cg",
+  authDomain: "grande-maestro-online.firebaseapp.com",
+  databaseURL: "https://grande-maestro-online-default-rtdb.europe-west1.firebasedatabase.app",
   projectId: "grande-maestro-online",
-  databaseURL: "https://grande-maestro-online-default-rtdb.europe-west1.firebasedatabase.app"
+  storageBucket: "grande-maestro-online.firebasestorage.app",
+  messagingSenderId: "709839228534",
+  appId: "1:709839228534:web:c0006d7b583216a748d957",
+  measurementId: "G-R63LQD13FQ"
 };
 
-let db = null;
-let roomRef = null;
+const app = initializeApp(firebaseConfig);
+const db = getDatabase(app);
 
-const PLAYERS = ['W', 'G', 'B'];
-const PLAYER_NAMES = {
-  W: 'BIANCO',
-  G: 'GRIGIO',
-  B: 'NERO'
-};
-// Bersaglio in senso orario: Bianco -> Grigio -> Nero -> Bianco
-const TARGET_OF = {
-  W: 'G',
-  G: 'B',
-  B: 'W'
-};
+// ============================================================================
+// 2. COSTANTI E GEOMETRIA ESAGONALE DI "GRANDE MAESTRO"
+// ============================================================================
+const COLORS = ["W", "G", "B"];
+const COLOR_NAMES = { W: "Bianco", G: "Grigio", B: "Nero" };
+const TARGET = { W: "G", G: "B", B: "W" };     // Giocatore a sinistra / Bersaglio
+const RIGHT_OF = { W: "B", G: "W", B: "G" };   // Giocatore a destra
 
-const PIECE_PAWN = 'PAWN';
-const PIECE_DAMA = 'DAMA';
-const PIECE_KING = 'KING';
-
-const MAX_ROUNDS = 90;
-const HEX_RADIUS = 5;
-const HEX_SIZE = 32;
-const BOARD_CENTER_X = 360;
-const BOARD_CENTER_Y = 345;
-
-// Identificativo persistente del giocatore su questo dispositivo
-const MY_CLIENT_ID = (() => {
-  let id = localStorage.getItem('gm_client_uid');
-  if (!id) {
-    id = 'user_' + Math.random().toString(36).substring(2, 11) + Date.now().toString(36);
-    localStorage.setItem('gm_client_uid', id);
-  }
-  return id;
-})();
-
-// Stato sincronizzato dal cloud
-let gameState = {
-  pieces: {},
-  turn: 'W',
-  round: 1,
-  seats: { W: null, G: null, B: null },
-  eliminated: { W: false, G: false, B: false },
-  ranking: [],
-  logs: [],
-  gameOver: false,
-  endReason: '',
-  multiCaptureKey: null
-};
-
-let roomCode = '';
-let myName = '';
-let mySeat = null; // 'W' | 'G' | 'B' | null
-
-let selectedKey = null;
-let legalMovesCache = [];
-let pieceValidMoves = [];
-
-// Riferimenti DOM
-const lobbyScreen = document.getElementById('lobby-screen');
-const gameScreen = document.getElementById('game-screen');
-const headerRoomCode = document.getElementById('header-room-code');
-const copyRoomBtn = document.getElementById('copy-room-btn');
-
-const playerNameInput = document.getElementById('player-name-input');
-const hostColorSelect = document.getElementById('host-color-select');
-const createRoomBtn = document.getElementById('create-room-btn');
-const joinCodeInput = document.getElementById('join-code-input');
-const joinRoomBtn = document.getElementById('join-room-btn');
-const lobbyStatus = document.getElementById('lobby-status');
-const lobbyError = document.getElementById('lobby-error');
-
-const turnBanner = document.getElementById('turn-banner');
-const hexBoardSvg = document.getElementById('hex-board');
-const roundCounter = document.getElementById('round-counter');
-const captureAlert = document.getElementById('capture-alert');
-const statusMessage = document.getElementById('status-message');
-const moveLogEl = document.getElementById('move-log');
-
-const cancelSelectionBtn = document.getElementById('cancel-selection-btn');
-const gameoverModal = document.getElementById('gameover-modal');
-const gameoverReason = document.getElementById('gameover-reason');
-const gameoverRanking = document.getElementById('gameover-ranking');
-
-// --- GEOMETRIA ESAGONALE ASSIALE (q, r) ---
-
-const HEX_DIRS = [
-  { dq: 1, dr: 0 },
-  { dq: 1, dr: -1 },
-  { dq: 0, dr: -1 },
-  { dq: -1, dr: 0 },
-  { dq: -1, dr: 1 },
-  { dq: 0, dr: 1 }
+const DIRS = [
+  [1, 0], [1, -1], [0, -1],
+  [-1, 0], [-1, 1], [0, 1]
 ];
 
-const ALL_CELLS = [];
-const CELL_SET = new Set();
+const FORWARD_DIRS = {
+  W: [[0, -1], [1, -1]],   // Verso r = -5 (Nord)
+  G: [[1, 0], [0, 1]],     // Verso q + r = +5 (Sud-Est)
+  B: [[-1, 0], [-1, 1]]    // Verso q = -5 (Sud-Ovest)
+};
 
-(function buildHexGrid() {
-  for (let q = -HEX_RADIUS; q <= HEX_RADIUS; q++) {
-    const r1 = Math.max(-HEX_RADIUS, -q - HEX_RADIUS);
-    const r2 = Math.min(HEX_RADIUS, -q + HEX_RADIUS);
-    for (let r = r1; r <= r2; r++) {
-      const key = `${q},${r}`;
-      ALL_CELLS.push({ q, r, key });
-      CELL_SET.add(key);
-    }
-  }
-})();
+const HEX_SIZE = 32;
 
-function parseKey(key) {
-  const [q, r] = key.split(',').map(Number);
-  return { q, r };
-}
-
-function toKey(q, r) {
+function keyOf(q, r) {
   return `${q},${r}`;
 }
 
-function hexToPixel(q, r) {
-  const x = BOARD_CENTER_X + HEX_SIZE * (Math.sqrt(3) * q + (Math.sqrt(3) / 2) * r);
-  const y = BOARD_CENTER_Y + HEX_SIZE * ((3 / 2) * r);
-  return { x, y };
+function parseKey(k) {
+  const [q, r] = k.split(",").map(Number);
+  return [q, r];
 }
 
-function hexPolygonPoints(cx, cy, size) {
-  const pts = [];
-  for (let i = 0; i < 6; i++) {
-    const angle = (Math.PI / 180) * (60 * i - 30);
-    const px = cx + size * Math.cos(angle);
-    const py = cy + size * Math.sin(angle);
-    pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
-  }
-  return pts.join(' ');
+function isValidHex(q, r) {
+  return Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)) <= 5;
 }
 
-function cellColorIndex(q, r) {
-  return (((q - r) % 3) + 3) % 3;
-}
-
-// --- INIZIALIZZAZIONE FIREBASE & EVENTI ---
-
-window.addEventListener('DOMContentLoaded', () => {
-  initFirebase();
-
-  const savedName = localStorage.getItem('gm_hex_name');
-  if (savedName && playerNameInput) playerNameInput.value = savedName;
-
-  const savedRoom = localStorage.getItem('gm_hex_room');
-  if (savedRoom && joinCodeInput) joinCodeInput.value = savedRoom;
-
-  bindEvents();
-
-  const params = new URLSearchParams(window.location.search);
-  const urlRoom = params.get('room');
-  if (urlRoom && joinCodeInput) {
-    const clean = urlRoom.trim().toUpperCase().slice(0, 5);
-    joinCodeInput.value = clean;
-    myName = getPlayerName();
-    connectToRoom(clean, false, null);
-  }
-});
-
-function initFirebase() {
-  try {
-    if (!firebase.apps.length) {
-      firebase.initializeApp(firebaseConfig);
-    }
-    db = firebase.database();
-    setLobbyStatus('Connesso al cloud Firebase (europe-west1).');
-  } catch (err) {
-    showLobbyError('Errore inizializzazione Firebase: ' + err.message);
-  }
-}
-
-function bindEvents() {
-  createRoomBtn.addEventListener('click', () => {
-    hideLobbyError();
-    myName = getPlayerName();
-    const chosenSeat = hostColorSelect.value || 'W';
-    const code = generateRoomCode(5);
-    connectToRoom(code, true, chosenSeat);
-  });
-
-  joinRoomBtn.addEventListener('click', () => {
-    hideLobbyError();
-    const code = (joinCodeInput.value || '').trim().toUpperCase();
-    if (code.length < 4) {
-      showLobbyError('Inserisci un codice stanza valido a 5 caratteri (es. CA6WL).');
-      return;
-    }
-    myName = getPlayerName();
-    connectToRoom(code, false, null);
-  });
-
-  copyRoomBtn.addEventListener('click', () => {
-    if (!roomCode) return;
-    const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(roomCode)}`;
-    navigator.clipboard.writeText(shareUrl).then(() => {
-      statusMessage.textContent = `Link stanza copiato! Condividilo con i tuoi amici: ${shareUrl}`;
-    }).catch(() => {
-      statusMessage.textContent = `Codice stanza: ${roomCode}`;
-    });
-  });
-
-  // Pulsante "Siediti"
-  document.querySelectorAll('.btn-seat').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const seat = btn.dataset.seat;
-      sitAtSeat(seat);
-    });
-  });
-
-  // Pulsante "Alzati"
-  document.querySelectorAll('.btn-stand').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const seat = btn.dataset.seat;
-      standUpFromSeat(seat);
-    });
-  });
-
-  cancelSelectionBtn.addEventListener('click', () => {
-    if (gameState.multiCaptureKey) return;
-    selectedKey = null;
-    pieceValidMoves = [];
-    renderAll();
-  });
-}
-
-function getPlayerName() {
-  const val = (playerNameInput.value || '').trim();
-  const finalName = val || `Giocatore_${Math.floor(100 + Math.random() * 899)}`;
-  localStorage.setItem('gm_hex_name', finalName);
-  return finalName;
-}
-
-function generateRoomCode(len = 5) {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let res = '';
-  for (let i = 0; i < len; i++) {
-    res += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return res;
-}
-
-function setLobbyStatus(msg) {
-  if (lobbyStatus) lobbyStatus.textContent = msg;
-}
-
-function showLobbyError(msg) {
-  if (!lobbyError) return;
-  lobbyError.textContent = msg;
-  lobbyError.classList.remove('hidden');
-}
-
-function hideLobbyError() {
-  if (!lobbyError) return;
-  lobbyError.textContent = '';
-  lobbyError.classList.add('hidden');
-}
-
-// --- CONNESSIONE PERSISTENTE ALLA STANZA SU FIREBASE ---
-
-async function connectToRoom(code, isCreating, chosenSeat) {
-  if (!db) {
-    showLobbyError('Database non connesso. Ricarica la pagina.');
-    return;
-  }
-
-  createRoomBtn.disabled = true;
-  joinRoomBtn.disabled = true;
-  setLobbyStatus(isCreating ? `Creazione stanza ${code}...` : `Ricerca stanza ${code} nel cloud...`);
-
-  const candidateRef = db.ref(`rooms/${code}`);
-
-  try {
-    const snapshot = await candidateRef.once('value');
-    const exists = snapshot.exists();
-
-    if (isCreating) {
-      if (exists) {
-        createRoomBtn.disabled = false;
-        joinRoomBtn.disabled = false;
-        showLobbyError(`Il codice ${code} esiste già. Riprova.`);
-        return;
-      }
-
-      const initialState = createInitialMatchState();
-      initialState.seats[chosenSeat] = { uid: MY_CLIENT_ID, name: myName };
-      initialState.logs = [`${myName} ha creato la stanza (${PLAYER_NAMES[chosenSeat]}).`];
-
-      await candidateRef.set(initialState);
-      attachRoomListener(candidateRef, code);
-    } else {
-      if (!exists) {
-        createRoomBtn.disabled = false;
-        joinRoomBtn.disabled = false;
-        showLobbyError(`La stanza "${code}" non esiste nel database. Controlla il codice e riprova.`);
-        return;
-      }
-
-      attachRoomListener(candidateRef, code);
-    }
-  } catch (err) {
-    createRoomBtn.disabled = false;
-    joinRoomBtn.disabled = false;
-    showLobbyError(`Errore di accesso al database (${err.message}). Verifica le regole di Firebase.`);
-  }
-}
-
-function attachRoomListener(ref, code) {
-  roomRef = ref;
-  roomCode = code;
-  localStorage.setItem('gm_hex_room', code);
-
-  lobbyScreen.classList.add('hidden');
-  gameScreen.classList.remove('hidden');
-  headerRoomCode.textContent = roomCode;
-  copyRoomBtn.disabled = false;
-
-  const newUrl = `${window.location.pathname}?room=${encodeURIComponent(roomCode)}`;
-  window.history.replaceState({}, '', newUrl);
-
-  roomRef.on('value', (snap) => {
-    const data = snap.val();
-    if (!data) return;
-
-    // Normalizza i campi sia per nuove stanze che per stanze già esistenti (es. CA6WL)
-    gameState = {
-      pieces: data.pieces || {},
-      turn: data.turn || 'W',
-      round: data.round || 1,
-      seats: {
-        W: (data.seats && data.seats.W) || null,
-        G: (data.seats && data.seats.G) || null,
-        B: (data.seats && data.seats.B) || null
-      },
-      eliminated: {
-        W: Boolean(data.eliminated && data.eliminated.W),
-        G: Boolean(data.eliminated && data.eliminated.G),
-        B: Boolean(data.eliminated && data.eliminated.B)
-      },
-      ranking: Array.isArray(data.ranking) ? data.ranking : [],
-      logs: Array.isArray(data.logs) ? data.logs : [],
-      gameOver: Boolean(data.gameOver),
-      endReason: data.endReason || '',
-      multiCaptureKey: data.multiCaptureKey || null
-    };
-
-    // Riconosce il posto occupato da questo giocatore (per uid o per nome)
-    mySeat = null;
-    for (const s of PLAYERS) {
-      const seatObj = gameState.seats[s];
-      if (seatObj && (seatObj.uid === MY_CLIENT_ID || (seatObj.name && seatObj.name.toLowerCase() === myName.toLowerCase()))) {
-        mySeat = s;
-        break;
-      }
-    }
-
-    if (gameState.multiCaptureKey && mySeat === gameState.turn) {
-      selectedKey = gameState.multiCaptureKey;
-      legalMovesCache = computeLegalMoves(gameState.turn);
-      pieceValidMoves = legalMovesCache.filter(m => m.from === selectedKey);
-    } else if (mySeat !== gameState.turn) {
-      selectedKey = null;
-      pieceValidMoves = [];
-    }
-
-    renderAll();
-  });
-}
-
-// --- GESTIONE POSTI AL TAVOLO ("SIEDITI" / "ALZATI") ---
-
-function sitAtSeat(seatColor) {
-  if (!roomRef || gameState.eliminated[seatColor]) return;
-
-  roomRef.transaction((current) => {
-    if (!current) return current;
-    if (!current.seats) current.seats = { W: null, G: null, B: null };
-
-    // Se il posto è già occupato da qualcun altro, annulla
-    if (current.seats[seatColor] && current.seats[seatColor].uid !== MY_CLIENT_ID) {
-      return;
-    }
-
-    // Libera eventuale altro posto occupato dallo stesso giocatore
-    for (const s of PLAYERS) {
-      if (current.seats[s] && current.seats[s].uid === MY_CLIENT_ID) {
-        current.seats[s] = null;
-      }
-    }
-
-    current.seats[seatColor] = { uid: MY_CLIENT_ID, name: myName };
-    if (!Array.isArray(current.logs)) current.logs = [];
-    current.logs.unshift(`${myName} si è seduto al posto ${PLAYER_NAMES[seatColor]}.`);
-    if (current.logs.length > 50) current.logs.pop();
-
-    return current;
-  });
-}
-
-function standUpFromSeat(seatColor) {
-  if (!roomRef) return;
-
-  roomRef.transaction((current) => {
-    if (!current || !current.seats || !current.seats[seatColor]) return current;
-
-    const occupant = current.seats[seatColor];
-    const isOwner = (occupant.uid === MY_CLIENT_ID) || (occupant.name && occupant.name.toLowerCase() === myName.toLowerCase());
-    if (!isOwner) {
-      return;
-    }
-
-    current.seats[seatColor] = null;
-    if (!Array.isArray(current.logs)) current.logs = [];
-    current.logs.unshift(`${occupant.name} si è alzato dal posto ${PLAYER_NAMES[seatColor]} (posto ora libero).`);
-    if (current.logs.length > 50) current.logs.pop();
-
-    return current;
-  });
-
-  selectedKey = null;
-  pieceValidMoves = [];
-}
-
-// --- POSIZIONAMENTO INIZIALE DEI 3 SCHIERAMENTI ---
-
-function createInitialMatchState() {
-  const pieces = {};
-
-  for (const cell of ALL_CELLS) {
-    const { q, r, key } = cell;
-    const s = -q - r;
-
-    // BIANCO (W) - settore sud
-    if (r >= 3) {
-      const isKing = (q === -3 && r === 5);
-      pieces[key] = { owner: 'W', type: isKing ? PIECE_KING : PIECE_PAWN };
-    }
-    // GRIGIO (G) - settore nord-ovest
-    else if (q <= -3) {
-      const isKing = (q === -5 && r === 3);
-      pieces[key] = { owner: 'G', type: isKing ? PIECE_KING : PIECE_PAWN };
-    }
-    // NERO (B) - settore nord-est
-    else if (s <= -3) {
-      const isKing = (q === 5 && r === -2);
-      pieces[key] = { owner: 'B', type: isKing ? PIECE_KING : PIECE_PAWN };
-    }
-  }
-
-  return {
-    pieces,
-    turn: 'W',
-    round: 1,
-    seats: { W: null, G: null, B: null },
-    eliminated: { W: false, G: false, B: false },
-    ranking: [],
-    logs: [],
-    gameOver: false,
-    endReason: '',
-    multiCaptureKey: null
-  };
-}
-
-// --- REGOLE DI MOVIMENTO E PRESA OBBLIGATORIA (BERSAGLIO IN SENSO ORARIO) ---
-
-function computeLegalMoves(owner) {
-  if (gameState.gameOver || gameState.eliminated[owner]) return [];
-  const targetOwner = TARGET_OF[owner];
-
-  let captures = [];
-  let quiets = [];
-
-  for (const [key, piece] of Object.entries(gameState.pieces)) {
-    if (!piece || piece.owner !== owner) continue;
-    const pCaps = getCapturesForPiece(key, piece, targetOwner);
-    if (pCaps.length > 0) {
-      captures.push(...pCaps);
-    } else if (captures.length === 0) {
-      quiets.push(...getQuietMovesForPiece(key, piece));
-    }
-  }
-
-  return captures.length > 0 ? captures : quiets;
-}
-
-function getForwardDirs(owner) {
-  if (owner === 'W') return [{ dq: 0, dr: -1 }, { dq: 1, dr: -1 }, { dq: -1, dr: 0 }];
-  if (owner === 'G') return [{ dq: 1, dr: 0 }, { dq: 1, dr: -1 }, { dq: 0, dr: 1 }];
-  return [{ dq: -1, dr: 1 }, { dq: -1, dr: 0 }, { dq: 0, dr: 1 }];
-}
-
-function isPromotionHex(owner, q, r) {
-  const s = -q - r;
-  if (owner === 'W') return r === -HEX_RADIUS || s === -HEX_RADIUS;
-  if (owner === 'G') return q === HEX_RADIUS || s === -HEX_RADIUS;
-  if (owner === 'B') return q === -HEX_RADIUS || r === HEX_RADIUS;
+function isOppositeBase(color, q, r) {
+  if (color === "W") return r === -5;
+  if (color === "G") return (q + r) === 5;
+  if (color === "B") return q === -5;
   return false;
 }
 
-function getQuietMovesForPiece(fromKey, piece) {
-  const { q, r } = parseKey(fromKey);
-  const moves = [];
-
-  if (piece.type === PIECE_PAWN) {
-    for (const d of getForwardDirs(piece.owner)) {
-      const nKey = toKey(q + d.dq, r + d.dr);
-      if (CELL_SET.has(nKey) && !gameState.pieces[nKey]) {
-        moves.push({ from: fromKey, to: nKey, capture: null });
-      }
-    }
-  } else if (piece.type === PIECE_KING) {
-    for (const d of HEX_DIRS) {
-      const nKey = toKey(q + d.dq, r + d.dr);
-      if (CELL_SET.has(nKey) && !gameState.pieces[nKey]) {
-        moves.push({ from: fromKey, to: nKey, capture: null });
-      }
-    }
-  } else if (piece.type === PIECE_DAMA) {
-    for (const d of HEX_DIRS) {
-      let nq = q + d.dq;
-      let nr = r + d.dr;
-      while (CELL_SET.has(toKey(nq, nr)) && !gameState.pieces[toKey(nq, nr)]) {
-        moves.push({ from: fromKey, to: toKey(nq, nr), capture: null });
-        nq += d.dq;
-        nr += d.dr;
-      }
-    }
-  }
-
-  return moves;
+function hexToPixel(q, r) {
+  const x = HEX_SIZE * (Math.sqrt(3) * q + (Math.sqrt(3) / 2) * r);
+  const y = HEX_SIZE * (1.5 * r);
+  return { x, y };
 }
 
-function getCapturesForPiece(fromKey, piece, targetOwner) {
-  const { q, r } = parseKey(fromKey);
-  const captures = [];
-
-  if (piece.type === PIECE_PAWN || piece.type === PIECE_KING) {
-    for (const d of HEX_DIRS) {
-      const mKey = toKey(q + d.dq, r + d.dr);
-      const lKey = toKey(q + 2 * d.dq, r + 2 * d.dr);
-
-      if (CELL_SET.has(lKey) && !gameState.pieces[lKey]) {
-        const victim = gameState.pieces[mKey];
-        if (victim && victim.owner === targetOwner) {
-          if (piece.type === PIECE_PAWN && victim.type !== PIECE_PAWN) continue;
-          captures.push({ from: fromKey, to: lKey, capture: mKey });
-        }
-      }
-    }
-  } else if (piece.type === PIECE_DAMA) {
-    for (const d of HEX_DIRS) {
-      let nq = q + d.dq;
-      let nr = r + d.dr;
-      let enemyKey = null;
-
-      while (CELL_SET.has(toKey(nq, nr))) {
-        const curKey = toKey(nq, nr);
-        const occupant = gameState.pieces[curKey];
-        if (!occupant) {
-          if (enemyKey) {
-            captures.push({ from: fromKey, to: curKey, capture: enemyKey });
-          }
-        } else if (occupant.owner === targetOwner && !enemyKey) {
-          enemyKey = curKey;
-        } else {
-          break;
-        }
-        nq += d.dq;
-        nr += d.dr;
-      }
-    }
-  }
-
-  return captures;
+// Angolo di rotazione della vista per portare la Base Casa del giocatore in basso
+function getViewRotationDeg(seat) {
+  if (seat === "G") return -120; // Porta Nord-Ovest in basso
+  if (seat === "B") return 120;  // Porta Nord-Est in basso
+  return 0;                      // Bianco (Sud) già in basso
 }
 
-function commitMoveToFirebase(move) {
-  if (!roomRef) return;
-
-  roomRef.transaction((current) => {
-    if (!current || current.gameOver) return current;
-    if (current.turn !== mySeat) return;
-
-    const pieces = current.pieces || {};
-    const piece = pieces[move.from];
-    if (!piece || piece.owner !== mySeat) return;
-
-    delete pieces[move.from];
-    pieces[move.to] = piece;
-
-    let captureText = '';
-    if (move.capture && pieces[move.capture]) {
-      const victim = pieces[move.capture];
-      delete pieces[move.capture];
-      const vLabel = victim.type === PIECE_KING ? 'RE' : victim.type === PIECE_DAMA ? 'Dama' : 'pedina';
-      captureText = ` x ${vLabel} ${PLAYER_NAMES[victim.owner]}`;
-    }
-
-    let promoted = false;
-    const dest = parseKey(move.to);
-    if (piece.type === PIECE_PAWN && isPromotionHex(piece.owner, dest.q, dest.r)) {
-      piece.type = PIECE_DAMA;
-      promoted = true;
-    }
-
-    if (!Array.isArray(current.logs)) current.logs = [];
-    current.logs.unshift(`${PLAYER_NAMES[piece.owner]}: [${move.from}] → [${move.to}]${captureText}${promoted ? ' ★ DAMA' : ''}`);
-    if (current.logs.length > 50) current.logs.pop();
-
-    // Controlla cattura multipla
-    if (move.capture && !promoted) {
-      gameState.pieces = pieces;
-      const moreCaps = getCapturesForPiece(move.to, piece, TARGET_OF[piece.owner]);
-      if (moreCaps.length > 0) {
-        current.pieces = pieces;
-        current.multiCaptureKey = move.to;
-        return current;
-      }
-    }
-
-    current.multiCaptureKey = null;
-
-    // Controlla eliminazione Re
-    if (!current.eliminated) current.eliminated = { W: false, G: false, B: false };
-    if (!Array.isArray(current.ranking)) current.ranking = [];
-
-    for (const p of PLAYERS) {
-      if (!current.eliminated[p]) {
-        const kingExists = Object.values(pieces).some(item => item && item.owner === p && item.type === PIECE_KING);
-        if (!kingExists) {
-          current.eliminated[p] = true;
-          current.ranking.unshift(p);
-          current.logs.unshift(`Il Re ${PLAYER_NAMES[p]} è stato catturato! ${PLAYER_NAMES[p]} eliminato.`);
-          for (const [k, item] of Object.entries(pieces)) {
-            if (item && item.owner === p) {
-              delete pieces[k];
-            }
-          }
-        }
-      }
-    }
-
-    const activePlayers = PLAYERS.filter(p => !current.eliminated[p]);
-    if (activePlayers.length === 1) {
-      const winner = activePlayers[0];
-      current.ranking.unshift(winner);
-      current.gameOver = true;
-      const wName = (current.seats && current.seats[winner]) ? current.seats[winner].name : PLAYER_NAMES[winner];
-      current.endReason = `Vince ${PLAYER_NAMES[winner]} (${wName})!`;
-      current.logs.unshift(`PARTITA TERMINATA: ${current.endReason}`);
-      current.pieces = pieces;
-      return current;
-    }
-
-    // Passa al turno successivo in senso orario
-    const curIdx = PLAYERS.indexOf(current.turn);
-    for (let i = 1; i <= 3; i++) {
-      const nextP = PLAYERS[(curIdx + i) % 3];
-      if (!current.eliminated[nextP]) {
-        if (nextP === 'W') current.round = (current.round || 1) + 1;
-        current.turn = nextP;
-        break;
-      }
-    }
-
-    if (current.round > MAX_ROUNDS) {
-      current.gameOver = true;
-      current.endReason = 'Limite di 90 round raggiunto: Partita Patta!';
-      current.logs.unshift(current.endReason);
-    }
-
-    current.pieces = pieces;
-    return current;
-  });
-}
-
-// --- CLICK SULLE CASELLE ESAGONALI ---
-
-function handleHexClick(key) {
-  if (gameState.gameOver) return;
-  if (!mySeat || mySeat !== gameState.turn) {
-    statusMessage.textContent = `Attendi il turno di ${PLAYER_NAMES[gameState.turn]}.`;
-    return;
-  }
-
-  const chosenMove = pieceValidMoves.find(m => m.to === key);
-  if (chosenMove) {
-    selectedKey = null;
-    pieceValidMoves = [];
-    commitMoveToFirebase(chosenMove);
-    return;
-  }
-
-  const piece = gameState.pieces[key];
-  if (!piece || piece.owner !== mySeat) {
-    if (!gameState.multiCaptureKey) {
-      selectedKey = null;
-      pieceValidMoves = [];
-      renderAll();
-    }
-    return;
-  }
-
-  if (gameState.multiCaptureKey && gameState.multiCaptureKey !== key) return;
-
-  selectedKey = key;
-  pieceValidMoves = legalMovesCache.filter(m => m.from === key);
-  renderAll();
-}
-
-// --- RENDERING COMPLETO (INCLUSA STELLA A SEI PUNTE ROSSA SULLE DAME) ---
-
-function renderAll() {
-  legalMovesCache = computeLegalMoves(gameState.turn);
-  renderSlots();
-  renderHexBoard();
-  renderMoveLog();
-  updateStatusAndModal();
-}
-
-function renderSlots() {
-  for (const p of PLAYERS) {
-    const slotEl = document.getElementById(`slot-${p}`);
-    const nameEl = document.getElementById(`name-${p}`);
-    const sitBtn = slotEl ? slotEl.querySelector('.btn-seat') : null;
-    const standBtn = slotEl ? slotEl.querySelector('.btn-stand') : null;
-
-    if (slotEl) {
-      slotEl.classList.toggle('active-turn', gameState.turn === p && !gameState.gameOver);
-    }
-
-    const seatData = gameState.seats[p];
-    const isMine = Boolean(
-      seatData &&
-      (seatData.uid === MY_CLIENT_ID || (seatData.name && seatData.name.toLowerCase() === myName.toLowerCase()))
-    );
-
-    if (nameEl) {
-      if (gameState.eliminated[p]) {
-        nameEl.textContent = 'ELIMINATO';
-        nameEl.style.color = '#dc2626';
-      } else if (seatData) {
-        nameEl.textContent = isMine ? `${seatData.name} (Tu)` : seatData.name;
-        nameEl.style.color = '#16a34a';
-      } else {
-        nameEl.textContent = 'Posto libero...';
-        nameEl.style.color = '#475569';
-      }
-    }
-
-    if (sitBtn) {
-      sitBtn.classList.toggle('hidden', Boolean(seatData) || gameState.eliminated[p] || gameState.gameOver);
-    }
-
-    if (standBtn) {
-      standBtn.classList.toggle('hidden', !isMine || gameState.eliminated[p] || gameState.gameOver);
-    }
-  }
-}
-
-function renderHexBoard() {
-  if (!hexBoardSvg) return;
-  hexBoardSvg.innerHTML = '';
-
-  const svgNS = 'http://www.w3.org/2000/svg';
-  const cellPalette = ['#f8fafc', '#cbd5e1', '#94a3b8'];
-
-  for (const cell of ALL_CELLS) {
-    const { q, r, key } = cell;
-    const { x, y } = hexToPixel(q, r);
-    const poly = document.createElementNS(svgNS, 'polygon');
-    poly.setAttribute('points', hexPolygonPoints(x, y, HEX_SIZE - 1));
-
-    let fill = cellPalette[cellColorIndex(q, r)];
-    let stroke = '#475569';
-    let strokeWidth = '1.5';
-
-    if (selectedKey === key) {
-      fill = '#fde047';
-      stroke = '#ca8a04';
-      strokeWidth = '3';
-    }
-
-    const validMove = pieceValidMoves.find(m => m.to === key);
-    if (validMove) {
-      fill = validMove.capture ? '#fecaca' : '#bbf7d0';
-      stroke = validMove.capture ? '#dc2626' : '#16a34a';
-      strokeWidth = '3';
-    }
-
-    poly.setAttribute('fill', fill);
-    poly.setAttribute('stroke', stroke);
-    poly.setAttribute('stroke-width', strokeWidth);
-    poly.style.cursor = 'pointer';
-    poly.addEventListener('click', () => handleHexClick(key));
-    hexBoardSvg.appendChild(poly);
-
-    if (validMove) {
-      const dot = document.createElementNS(svgNS, 'circle');
-      dot.setAttribute('cx', x);
-      dot.setAttribute('cy', y);
-      dot.setAttribute('r', validMove.capture ? '8' : '6');
-      dot.setAttribute('fill', validMove.capture ? '#dc2626' : '#16a34a');
-      dot.style.pointerEvents = 'none';
-      hexBoardSvg.appendChild(dot);
-    }
-  }
-
-  for (const [key, piece] of Object.entries(gameState.pieces)) {
-    if (!piece) continue;
-    const { q, r } = parseKey(key);
-    const { x, y } = hexToPixel(q, r);
-
-    const g = document.createElementNS(svgNS, 'g');
-    g.style.cursor = 'pointer';
-    g.addEventListener('click', () => handleHexClick(key));
-
-    const canMoveThis = mySeat === gameState.turn && piece.owner === mySeat && legalMovesCache.some(m => m.from === key);
-    if (canMoveThis) {
-      const halo = document.createElementNS(svgNS, 'circle');
-      halo.setAttribute('cx', x);
-      halo.setAttribute('cy', y);
-      halo.setAttribute('r', '23');
-      halo.setAttribute('fill', 'none');
-      halo.setAttribute('stroke', '#16a34a');
-      halo.setAttribute('stroke-width', '2.5');
-      halo.setAttribute('stroke-dasharray', '4 2');
-      g.appendChild(halo);
-    }
-
-    const disc = document.createElementNS(svgNS, 'circle');
-    disc.setAttribute('cx', x);
-    disc.setAttribute('cy', y);
-    disc.setAttribute('r', '19');
-
-    if (piece.owner === 'W') {
-      disc.setAttribute('fill', '#ffffff');
-      disc.setAttribute('stroke', '#0f172a');
-    } else if (piece.owner === 'G') {
-      disc.setAttribute('fill', '#64748b');
-      disc.setAttribute('stroke', '#0f172a');
-    } else {
-      disc.setAttribute('fill', '#1e293b');
-      disc.setAttribute('stroke', '#000000');
-    }
-    disc.setAttribute('stroke-width', '2.5');
-    g.appendChild(disc);
-
-    // DAMA: stella a sei punte rossa al centro
-    if (piece.type === PIECE_DAMA) {
-      const star = document.createElementNS(svgNS, 'polygon');
-      star.setAttribute('points', buildSixPointStarPoints(x, y, 13, 6.2));
-      star.setAttribute('fill', '#D90429');
-      star.setAttribute('stroke', '#7A0016');
-      star.setAttribute('stroke-width', '1.2');
-      star.setAttribute('stroke-linejoin', 'round');
-      g.appendChild(star);
-    }
-    // RE: corona dorata
-    else if (piece.type === PIECE_KING) {
-      const crown = document.createElementNS(svgNS, 'path');
-      crown.setAttribute(
-        'd',
-        `M ${x - 10} ${y + 7} L ${x - 10} ${y - 4} L ${x - 4} ${y + 1} L ${x} ${y - 8} L ${x + 4} ${y + 1} L ${x + 10} ${y - 4} L ${x + 10} ${y + 7} Z`
-      );
-      crown.setAttribute('fill', '#facc15');
-      crown.setAttribute('stroke', '#854d0e');
-      crown.setAttribute('stroke-width', '1.3');
-      crown.setAttribute('stroke-linejoin', 'round');
-      g.appendChild(crown);
-    }
-
-    hexBoardSvg.appendChild(g);
-  }
-}
-
+// Genera i 12 vertici di una stella a sei punte centrata in (cx, cy)
 function buildSixPointStarPoints(cx, cy, outerR, innerR) {
   const pts = [];
   for (let i = 0; i < 12; i++) {
@@ -896,54 +90,694 @@ function buildSixPointStarPoints(cx, cy, outerR, innerR) {
     const py = cy + r * Math.sin(angle);
     pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
   }
-  return pts.join(' ');
+  return pts.join(" ");
 }
 
-function renderMoveLog() {
-  if (!moveLogEl) return;
-  moveLogEl.innerHTML = '';
-  gameState.logs.forEach(entry => {
-    const div = document.createElement('div');
-    div.className = 'log-entry';
-    div.textContent = entry;
-    moveLogEl.appendChild(div);
+const ALL_HEXES = [];
+for (let q = -5; q <= 5; q++) {
+  for (let r = -5; r <= 5; r++) {
+    if (isValidHex(q, r)) ALL_HEXES.push([q, r]);
+  }
+}
+
+// ============================================================================
+// 3. MOTORE DI REGOLE UFFICIALE (SETUP 6-7-4-1, PRESE, PROMOZIONE, 90° ROUND)
+// ============================================================================
+function createInitialBoard() {
+  const b = {};
+  // Bianco: Base Casa Sud (r = 5 -> 4 -> 3 -> 2)
+  for (let q = -5; q <= 0; q++) b[keyOf(q, 5)] = { c: "W", t: "P" };
+  for (let i = 0, q = -5; q <= 1; q++, i++) b[keyOf(q, 4)] = { c: "W", t: i === 3 ? "K" : "P" };
+  for (let q = -3; q <= 0; q++) b[keyOf(q, 3)] = { c: "W", t: "P" };
+  b[keyOf(-1, 2)] = { c: "W", t: "P" };
+
+  // Grigio: Base Casa Nord-Ovest (q + r = -5 -> -4 -> -3 -> -2)
+  for (let q = -5; q <= 0; q++) b[keyOf(q, -5 - q)] = { c: "G", t: "P" };
+  for (let i = 0, q = -5; q <= 1; q++, i++) b[keyOf(q, -4 - q)] = { c: "G", t: i === 3 ? "K" : "P" };
+  for (let q = -3; q <= 0; q++) b[keyOf(q, -3 - q)] = { c: "G", t: "P" };
+  b[keyOf(-1, -1)] = { c: "G", t: "P" };
+
+  // Nero: Base Casa Nord-Est (q = 5 -> 4 -> 3 -> 2)
+  for (let r = -5; r <= 0; r++) b[keyOf(5, r)] = { c: "B", t: "P" };
+  for (let i = 0, r = -5; r <= 1; r++, i++) b[keyOf(4, r)] = { c: "B", t: i === 3 ? "K" : "P" };
+  for (let r = -3; r <= 0; r++) b[keyOf(3, r)] = { c: "B", t: "P" };
+  b[keyOf(2, -1)] = { c: "B", t: "P" };
+
+  return b;
+}
+
+function getCaptureSequences(board, posKey, piece, capturedSet) {
+  const sequences = [];
+  const [pq, pr] = parseKey(posKey);
+  const color = piece.c;
+  const ptype = piece.t;
+
+  for (const [dq, dr] of DIRS) {
+    const midKey = keyOf(pq + dq, pr + dr);
+    const landQ = pq + 2 * dq;
+    const landR = pr + 2 * dr;
+    const landKey = keyOf(landQ, landR);
+
+    if (isValidHex(landQ, landR) && board[midKey] && !capturedSet.has(midKey)) {
+      const target = board[midKey];
+      if (target.c !== color && (!board[landKey] || capturedSet.has(landKey))) {
+        // Pedine e Re non possono catturare Dame
+        if ((ptype === "P" || ptype === "K") && target.t === "Q") continue;
+
+        const nextCaptured = new Set(capturedSet);
+        nextCaptured.add(midKey);
+        const subSeqs = getCaptureSequences(board, landKey, piece, nextCaptured);
+
+        if (subSeqs.length > 0) {
+          for (const sub of subSeqs) {
+            sequences.push({
+              path: [posKey, ...sub.path],
+              captured: sub.captured,
+              finalType: sub.finalType
+            });
+          }
+        } else {
+          const promoted = ptype === "P" && isOppositeBase(color, landQ, landR);
+          sequences.push({
+            path: [posKey, landKey],
+            captured: Array.from(nextCaptured),
+            finalType: promoted ? "Q" : ptype
+          });
+        }
+      }
+    }
+  }
+  return sequences;
+}
+
+function getLegalMoves(board, player) {
+  if (!board) return [];
+  const allCaptures = [];
+
+  for (const [posKey, piece] of Object.entries(board)) {
+    if (piece.c !== player) continue;
+    const tempBoard = { ...board };
+    delete tempBoard[posKey];
+    const seqs = getCaptureSequences(tempBoard, posKey, piece, new Set());
+    for (const s of seqs) {
+      allCaptures.push({
+        type: "capture",
+        pieceType: piece.t,
+        path: s.path,
+        captured: s.captured,
+        finalType: s.finalType
+      });
+    }
+  }
+
+  // Cattura obbligatoria; scelta libera della sequenza completa
+  if (allCaptures.length > 0) return allCaptures;
+
+  const normalMoves = [];
+  for (const [posKey, piece] of Object.entries(board)) {
+    if (piece.c !== player) continue;
+    const [pq, pr] = parseKey(posKey);
+    const allowedDirs = (piece.t === "P" || piece.t === "K") ? FORWARD_DIRS[player] : DIRS;
+
+    for (const [dq, dr] of allowedDirs) {
+      const destQ = pq + dq;
+      const destR = pr + dr;
+      const destKey = keyOf(destQ, destR);
+      if (isValidHex(destQ, destR) && !board[destKey]) {
+        const promoted = piece.t === "P" && isOppositeBase(player, destQ, destR);
+        normalMoves.push({
+          type: "move",
+          pieceType: piece.t,
+          path: [posKey, destKey],
+          captured: [],
+          finalType: promoted ? "Q" : piece.t
+        });
+      }
+    }
+  }
+  return normalMoves;
+}
+
+function computeNextGameState(state, move) {
+  const board = { ...state.board };
+  const player = state.turn;
+  const startKey = move.path[0];
+  const endKey = move.path[move.path.length - 1];
+  const [endQ, endR] = parseKey(endKey);
+
+  delete board[startKey];
+  const capturedKings = [];
+  for (const cKey of move.captured || []) {
+    if (board[cKey] && board[cKey].t === "K") {
+      capturedKings.push(board[cKey].c);
+    }
+    delete board[cKey];
+  }
+
+  board[endKey] = { c: player, t: move.finalType };
+
+  const newTotalMoves = (state.totalMoves || 0) + 1;
+  const pLabel = move.pieceType === "K" ? "Re" : (move.pieceType === "Q" ? "Dama" : "Pedina");
+  const actionStr = move.type === "capture"
+    ? `#${newTotalMoves} ${COLOR_NAMES[player]}: ${pLabel} cattura (${move.path.join(" -> ")})`
+    : `#${newTotalMoves} ${COLOR_NAMES[player]}: ${pLabel} ${startKey} -> ${endKey}`;
+  const logs = [...(state.logs || []).slice(-29), actionStr];
+
+  let winner = null;
+  let winReason = "";
+  let losers = null;
+
+  const setWin = (w, reason) => {
+    winner = w;
+    winReason = reason;
+    losers = COLORS.filter((c) => c !== w);
+  };
+
+  const kingReachedBase = move.finalType === "K" && isOppositeBase(player, endQ, endR);
+
+  // 1. Spareggio doppia cattura Re
+  if (capturedKings.length === 2) {
+    const winP = TARGET[player];
+    setWin(winP, `Doppia cattura simultanea dei Re! Vince ${COLOR_NAMES[winP]} (alla sinistra di ${COLOR_NAMES[player]}).`);
+  }
+  // 2. Spareggio Re in Base Opposta catturando Re del giocatore a destra
+  else if (kingReachedBase && capturedKings.includes(RIGHT_OF[player])) {
+    const winP = TARGET[player];
+    setWin(winP, `Re ${COLOR_NAMES[player]} in Base Opposta catturando il Re ${COLOR_NAMES[RIGHT_OF[player]]}! Vince ${COLOR_NAMES[winP]}.`);
+  }
+  // 3. Cattura singola di un Re
+  else if (capturedKings.length === 1) {
+    const deadKing = capturedKings[0];
+    const winP = COLORS.find((c) => TARGET[c] === deadKing);
+    setWin(winP, `Il Re ${COLOR_NAMES[deadKing]} è stato catturato da ${COLOR_NAMES[player]}!`);
+  }
+  // 4. Arrivo del Re in Base Opposta
+  else if (kingReachedBase) {
+    setWin(player, `Il Re ${COLOR_NAMES[player]} ha raggiunto la Base Opposta!`);
+  }
+  // 5. Limite massimo del 90° round (270 mosse totali) -> Vince Nero, Bianco e Grigio perdenti
+  else if (newTotalMoves >= 270) {
+    setWin("B", "Termine al 90° Round! Il Nero è dichiarato Vincitore per bilanciamento del turno.");
+  }
+
+  let nextTurn = COLORS[(COLORS.indexOf(player) + 1) % 3];
+
+  // 6. Controllo stallo a inizio turno del prossimo giocatore
+  if (!winner) {
+    const nextLegal = getLegalMoves(board, nextTurn);
+    if (nextLegal.length === 0) {
+      const winP = COLORS.find((c) => TARGET[c] === nextTurn);
+      setWin(winP, `Stallo: ${COLOR_NAMES[nextTurn]} non ha alcuna mossa legale a inizio turno.`);
+    }
+  }
+
+  return {
+    board,
+    turn: nextTurn,
+    totalMoves: newTotalMoves,
+    logs,
+    winner,
+    winReason,
+    losers,
+    lastMove: move
+  };
+}
+
+// ============================================================================
+// 4. STATO LOCALE UI & GESTIONE STANZE PERSISTENTI FIREBASE
+// ============================================================================
+let myPlayerId = localStorage.getItem("gm_player_id");
+if (!myPlayerId) {
+  myPlayerId = "usr_" + Math.random().toString(36).substring(2, 10);
+  localStorage.setItem("gm_player_id", myPlayerId);
+}
+
+let currentRoomCode = null;
+let roomRef = null;
+let roomData = null;
+let selectedPieceKey = null;
+let validMovesForTurn = [];
+
+const lobbyScreen = document.getElementById("lobby-screen");
+const gameScreen = document.getElementById("game-screen");
+const roomBadge = document.getElementById("room-badge");
+const displayRoomCode = document.getElementById("display-room-code");
+const lobbyError = document.getElementById("lobby-error");
+const hexBoardSvg = document.getElementById("hex-board");
+const turnBanner = document.getElementById("turn-banner");
+const roundCounter = document.getElementById("round-counter");
+const captureAlert = document.getElementById("capture-alert");
+const helperText = document.getElementById("helper-text");
+const btnCancelSelection = document.getElementById("btn-cancel-selection");
+const moveLogEl = document.getElementById("move-log");
+const victoryModal = document.getElementById("victory-modal");
+
+function showError(msg) {
+  lobbyError.textContent = msg;
+  lobbyError.classList.remove("hidden");
+}
+
+function generateRoomCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 5; i++) code += chars[Math.floor(Math.random() * chars.length)];
+  return code;
+}
+
+function getMySeat() {
+  if (!roomData || !roomData.seats) return null;
+  for (const c of COLORS) {
+    if (roomData.seats[c] && roomData.seats[c].id === myPlayerId) return c;
+  }
+  return null;
+}
+
+async function createRoom() {
+  const name = document.getElementById("player-name").value.trim() || "Giocatore 1";
+  const chosenColor = document.getElementById("create-color").value;
+  localStorage.setItem("gm_player_name", name);
+
+  const code = generateRoomCode();
+  const initialState = {
+    code,
+    seats: {
+      W: chosenColor === "W" ? { id: myPlayerId, name } : null,
+      G: chosenColor === "G" ? { id: myPlayerId, name } : null,
+      B: chosenColor === "B" ? { id: myPlayerId, name } : null
+    },
+    board: createInitialBoard(),
+    turn: "W",
+    totalMoves: 0,
+    logs: ["Partita creata! In attesa che tutti i giocatori prendano posto."],
+    winner: null,
+    winReason: "",
+    losers: null,
+    lastMove: null
+  };
+
+  try {
+    await set(ref(db, `rooms/${code}`), initialState);
+    enterRoom(code);
+  } catch (err) {
+    showError("Errore di connessione a Firebase: " + err.message);
+  }
+}
+
+async function joinRoom(autoCode = null) {
+  const name = document.getElementById("player-name").value.trim() || "Ospite";
+  const code = (autoCode || document.getElementById("join-code").value).trim().toUpperCase();
+  if (!code) return showError("Inserisci un codice stanza valido.");
+  localStorage.setItem("gm_player_name", name);
+
+  try {
+    const snap = await get(ref(db, `rooms/${code}`));
+    if (!snap.exists()) return showError("Stanza non trovata. Verifica il codice.");
+    const data = snap.val();
+
+    const seats = data.seats || {};
+    const alreadySeated = COLORS.some((c) => seats[c] && seats[c].id === myPlayerId);
+    if (!alreadySeated) {
+      const freeSeat = COLORS.find((c) => !seats[c]);
+      if (freeSeat) {
+        await update(ref(db, `rooms/${code}/seats`), {
+          [freeSeat]: { id: myPlayerId, name }
+        });
+      }
+    }
+    enterRoom(code);
+  } catch (err) {
+    showError("Errore durante l'accesso alla stanza: " + err.message);
+  }
+}
+
+function enterRoom(code) {
+  currentRoomCode = code;
+  localStorage.setItem("gm_last_room", code);
+
+  const newUrl = `${window.location.pathname}?room=${encodeURIComponent(code)}`;
+  window.history.replaceState({}, "", newUrl);
+
+  lobbyError.classList.add("hidden");
+  lobbyScreen.classList.add("hidden");
+  gameScreen.classList.remove("hidden");
+  roomBadge.classList.remove("hidden");
+  displayRoomCode.textContent = code;
+
+  if (roomRef) off(roomRef);
+  roomRef = ref(db, `rooms/${code}`);
+  onValue(roomRef, (snapshot) => {
+    if (!snapshot.exists()) return;
+    roomData = snapshot.val();
+    selectedPieceKey = null;
+    updateUI();
   });
 }
 
-function updateStatusAndModal() {
-  if (roundCounter) {
-    roundCounter.textContent = `Round: ${gameState.round} / ${MAX_ROUNDS}`;
-  }
+// Permette a un giocatore di sedersi in un posto libero (o cambiare posto se libero)
+async function claimSeat(seatColor) {
+  if (!currentRoomCode || !roomData || roomData.winner) return;
+  const name = localStorage.getItem("gm_player_name") || "Giocatore";
+  const seats = roomData.seats || {};
+  if (seats[seatColor]) return;
 
-  const mustCapture = legalMovesCache.some(m => m.capture !== null);
-  if (captureAlert) {
-    captureAlert.classList.toggle('hidden', !mustCapture || gameState.gameOver);
+  const updates = {};
+  for (const c of COLORS) {
+    if (seats[c] && seats[c].id === myPlayerId) updates[c] = null;
   }
+  updates[seatColor] = { id: myPlayerId, name };
 
-  if (turnBanner) {
-    const activeSeat = gameState.seats[gameState.turn];
-    const activeLabel = activeSeat ? `${PLAYER_NAMES[gameState.turn]} (${activeSeat.name})` : PLAYER_NAMES[gameState.turn];
-    turnBanner.textContent = `Turno: ${activeLabel} — Bersaglio: ${PLAYER_NAMES[TARGET_OF[gameState.turn]]}`;
-    turnBanner.classList.toggle('my-turn', Boolean(mySeat && mySeat === gameState.turn && !gameState.gameOver));
-  }
+  const newLogs = [...(roomData.logs || []).slice(-29), `${name} si è seduto al posto ${COLOR_NAMES[seatColor]}.`];
+  await update(ref(db, `rooms/${currentRoomCode}/seats`), updates);
+  await update(ref(db, `rooms/${currentRoomCode}`), { logs: newLogs });
+}
 
-  if (gameState.gameOver) {
-    statusMessage.textContent = gameState.endReason;
-    if (gameoverModal && gameoverReason && gameoverRanking) {
-      gameoverReason.textContent = gameState.endReason;
-      gameoverRanking.innerHTML = gameState.ranking
-        .map((p, idx) => `${idx + 1}° Posto: ${PLAYER_NAMES[p]} (${gameState.seats[p] ? gameState.seats[p].name : '---'})`)
-        .join('<br>');
-      gameoverModal.classList.remove('hidden');
+// Permette al giocatore seduto di alzarsi dal tavolo lasciando il posto libero
+async function standUpFromSeat(seatColor) {
+  if (!currentRoomCode || !roomData || roomData.winner) return;
+  const seats = roomData.seats || {};
+  if (!seats[seatColor] || seats[seatColor].id !== myPlayerId) return;
+
+  const leavingName = seats[seatColor].name || "Un giocatore";
+  selectedPieceKey = null;
+
+  const newLogs = [...(roomData.logs || []).slice(-29), `${leavingName} si è alzato dal posto ${COLOR_NAMES[seatColor]} (posto ora libero).`];
+  await update(ref(db, `rooms/${currentRoomCode}/seats`), { [seatColor]: null });
+  await update(ref(db, `rooms/${currentRoomCode}`), { logs: newLogs });
+}
+
+// ============================================================================
+// 5. RENDERING TAVOLIERE SVG INTERATTIVO (CON VISTA ORIENTATA AL GIOCATORE)
+// ============================================================================
+function updateUI() {
+  if (!roomData) return;
+  const mySeat = getMySeat();
+  const isMyTurn = !roomData.winner && mySeat === roomData.turn;
+  const board = roomData.board || {};
+
+  validMovesForTurn = isMyTurn ? getLegalMoves(board, mySeat) : [];
+  const mustCapture = validMovesForTurn.length > 0 && validMovesForTurn[0].type === "capture";
+
+  const seats = roomData.seats || {};
+  for (const c of COLORS) {
+    const slotEl = document.getElementById(`slot-${c}`);
+    const nameEl = document.getElementById(`name-${c}`);
+    const seatBtn = slotEl.querySelector(".btn-seat");
+    const standBtn = slotEl.querySelector(".btn-stand");
+
+    slotEl.classList.toggle("active-turn", !roomData.winner && roomData.turn === c);
+
+    if (seats[c]) {
+      const isMine = seats[c].id === myPlayerId;
+      nameEl.textContent = seats[c].name + (isMine ? " (Tu)" : "");
+      seatBtn.classList.add("hidden");
+      if (standBtn) {
+        standBtn.classList.toggle("hidden", !isMine || Boolean(roomData.winner));
+      }
+    } else {
+      nameEl.textContent = "Posto libero";
+      seatBtn.classList.toggle("hidden", Boolean(roomData.winner));
+      if (standBtn) {
+        standBtn.classList.add("hidden");
+      }
     }
+  }
+
+  const currentRound = Math.min(90, Math.floor((roomData.totalMoves || 0) / 3) + 1);
+  roundCounter.textContent = `Round: ${currentRound} / 90 (Mossa ${(roomData.totalMoves || 0) + 1})`;
+
+  if (roomData.winner) {
+    turnBanner.textContent = `Partita Terminata — Vincitore: ${COLOR_NAMES[roomData.winner]}!`;
+    turnBanner.classList.remove("my-turn");
+    captureAlert.classList.add("hidden");
+  } else if (isMyTurn) {
+    turnBanner.textContent = `TOCCA A TE (${COLOR_NAMES[mySeat].toUpperCase()})!`;
+    turnBanner.classList.add("my-turn");
+    captureAlert.classList.toggle("hidden", !mustCapture);
+  } else {
+    const activeName = seats[roomData.turn] ? seats[roomData.turn].name : COLOR_NAMES[roomData.turn];
+    turnBanner.textContent = `Turno di ${COLOR_NAMES[roomData.turn]} (${activeName})`;
+    turnBanner.classList.remove("my-turn");
+    captureAlert.classList.add("hidden");
+  }
+
+  if (!mySeat) {
+    helperText.textContent = "Sei alzato dal tavolo (modalità spettatore). Clicca 'Siediti' su un posto libero per giocare.";
+  } else if (isMyTurn) {
+    helperText.textContent = selectedPieceKey
+      ? "Clicca su una casella di destinazione evidenziata in verde per completare la mossa."
+      : (mustCapture
+          ? "Hai una presa obbligatoria! Clicca su uno dei tuoi pezzi evidenziati."
+          : "Clicca su uno dei tuoi pezzi evidenziati per vedere dove può muovere.");
+  } else {
+    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]} (la tua Base Casa è orientata in basso). Attendi la mossa degli avversari.`;
+  }
+
+  btnCancelSelection.classList.toggle("hidden", !selectedPieceKey);
+
+  moveLogEl.innerHTML = (roomData.logs || [])
+    .map((l) => `<div class="log-entry">${l}</div>`)
+    .join("");
+  moveLogEl.scrollTop = moveLogEl.scrollHeight;
+
+  if (roomData.winner) {
+    const loserList = (roomData.losers || COLORS.filter((c) => c !== roomData.winner))
+      .map((c) => COLOR_NAMES[c])
+      .join(" e ");
+    document.getElementById("victory-title").textContent = `Vincitore: ${COLOR_NAMES[roomData.winner]}!`;
+    document.getElementById("victory-reason").textContent = roomData.winReason;
+    document.getElementById("victory-ranking").innerHTML = `
+      🏆 Vincitore: <strong>${COLOR_NAMES[roomData.winner]}</strong><br/>
+      Perdenti (pari merito): <strong>${loserList}</strong>
+    `;
+    victoryModal.classList.remove("hidden");
+  } else {
+    victoryModal.classList.add("hidden");
+  }
+
+  renderBoardSVG(board, isMyTurn, mySeat);
+}
+
+function renderBoardSVG(board, isMyTurn, mySeat) {
+  hexBoardSvg.innerHTML = "";
+  const ns = "http://www.w3.org/2000/svg";
+
+  // Ruota l'intero tavoliere in modo che la Base Casa del giocatore seduto sia in basso
+  const viewRot = getViewRotationDeg(mySeat);
+  const rootGroup = document.createElementNS(ns, "g");
+  if (viewRot !== 0) {
+    rootGroup.setAttribute("transform", `rotate(${viewRot})`);
+  }
+  hexBoardSvg.appendChild(rootGroup);
+
+  const sides = [
+    { c1: hexToPixel(-5, 5), c2: hexToPixel(0, 5), fill: "#ffffff", textCol: "#0f172a", label: "1. BASE CASA BIANCA", rot: 0 },
+    { c1: hexToPixel(-5, 0), c2: hexToPixel(-5, 5), fill: "#1e293b", textCol: "#ffffff", label: "2. BASE OPPOSTA NERA", rot: 60 },
+    { c1: hexToPixel(0, -5), c2: hexToPixel(-5, 0), fill: "#94a3b8", textCol: "#0f172a", label: "3. BASE CASA GRIGIA", rot: -60 },
+    { c1: hexToPixel(5, -5), c2: hexToPixel(0, -5), fill: "#ffffff", textCol: "#0f172a", label: "4. BASE OPPOSTA BIANCA", rot: 0 },
+    { c1: hexToPixel(5, 0), c2: hexToPixel(5, -5), fill: "#1e293b", textCol: "#ffffff", label: "5. BASE CASA NERA", rot: 60 },
+    { c1: hexToPixel(0, 5), c2: hexToPixel(5, 0), fill: "#94a3b8", textCol: "#0f172a", label: "6. BASE OPPOSTA GRIGIA", rot: -60 }
+  ];
+
+  for (const s of sides) {
+    const mx = (s.c1.x + s.c2.x) / 2;
+    const my = (s.c1.y + s.c2.y) / 2;
+    const distCenter = Math.hypot(mx, my);
+    const nx = mx / distCenter;
+    const ny = my / distCenter;
+
+    const tx = (s.c2.x - s.c1.x) / Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y);
+    const ty = (s.c2.y - s.c1.y) / Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y);
+
+    const halfLen = Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y) / 2 + HEX_SIZE * 0.45;
+    const inOff = HEX_SIZE * 1.05;
+    const outOff = inOff + 18;
+
+    const pts = [
+      `${mx - tx * halfLen + nx * inOff},${my - ty * halfLen + ny * inOff}`,
+      `${mx + tx * halfLen + nx * inOff},${my + ty * halfLen + ny * inOff}`,
+      `${mx + tx * halfLen + nx * outOff},${my + ty * halfLen + ny * outOff}`,
+      `${mx - tx * halfLen + nx * outOff},${my - ty * halfLen + ny * outOff}`
+    ].join(" ");
+
+    const poly = document.createElementNS(ns, "polygon");
+    poly.setAttribute("points", pts);
+    poly.setAttribute("fill", s.fill);
+    poly.setAttribute("stroke", "#0f172a");
+    poly.setAttribute("stroke-width", "1.5");
+    rootGroup.appendChild(poly);
+
+    const lx = mx + nx * (inOff + 9);
+    const ly = my + ny * (inOff + 9);
+    const txt = document.createElementNS(ns, "text");
+    txt.setAttribute("x", lx);
+    txt.setAttribute("y", ly);
+    txt.setAttribute("fill", s.textCol);
+    txt.setAttribute("font-size", "9.5");
+    txt.setAttribute("font-weight", "bold");
+    txt.setAttribute("text-anchor", "middle");
+    txt.setAttribute("dominant-baseline", "central");
+    txt.setAttribute("transform", `rotate(${s.rot}, ${lx}, ${ly})`);
+    txt.textContent = s.label;
+    rootGroup.appendChild(txt);
+  }
+
+  const movableStartKeys = new Set(validMovesForTurn.map((m) => m.path[0]));
+  const candidateMoves = selectedPieceKey
+    ? validMovesForTurn.filter((m) => m.path[0] === selectedPieceKey)
+    : [];
+  const destMap = new Map();
+  for (const m of candidateMoves) {
+    const dest = m.path[m.path.length - 1];
+    destMap.set(dest, m);
+  }
+
+  const lastMove = roomData.lastMove;
+  const lastStart = lastMove ? lastMove.path[0] : null;
+  const lastEnd = lastMove ? lastMove.path[lastMove.path.length - 1] : null;
+
+  for (const [q, r] of ALL_HEXES) {
+    const k = keyOf(q, r);
+    const { x, y } = hexToPixel(q, r);
+
+    const corners = [];
+    for (let i = 0; i < 6; i++) {
+      const angle = (Math.PI / 180) * (60 * i - 30);
+      corners.push(`${x + HEX_SIZE * 0.96 * Math.cos(angle)},${y + HEX_SIZE * 0.96 * Math.sin(angle)}`);
+    }
+
+    let fillCol = "#dcfce7";
+    let strokeCol = "#475569";
+    let strokeW = "1.2";
+
+    if (k === lastStart || k === lastEnd) {
+      fillCol = "#fef9c3";
+    }
+    if (k === selectedPieceKey) {
+      fillCol = "#fde047";
+      strokeCol = "#ca8a04";
+      strokeW = "2.5";
+    } else if (destMap.has(k)) {
+      fillCol = "#86efac";
+      strokeCol = "#16a34a";
+      strokeW = "2.8";
+    }
+
+    const hex = document.createElementNS(ns, "polygon");
+    hex.setAttribute("points", corners.join(" "));
+    hex.setAttribute("fill", fillCol);
+    hex.setAttribute("stroke", strokeCol);
+    hex.setAttribute("stroke-width", strokeW);
+    hex.style.cursor = (destMap.has(k) || (isMyTurn && movableStartKeys.has(k))) ? "pointer" : "default";
+
+    hex.addEventListener("click", () => handleHexClick(k, destMap, movableStartKeys));
+    rootGroup.appendChild(hex);
+
+    if (destMap.has(k)) {
+      const targetDot = document.createElementNS(ns, "circle");
+      targetDot.setAttribute("cx", x);
+      targetDot.setAttribute("cy", y);
+      targetDot.setAttribute("r", "7");
+      targetDot.setAttribute("fill", "#15803d");
+      targetDot.setAttribute("pointer-events", "none");
+      rootGroup.appendChild(targetDot);
+    }
+
+    const piece = board[k];
+    if (piece) {
+      const pFill = piece.c === "W" ? "#ffffff" : (piece.c === "G" ? "#94a3b8" : "#1e293b");
+
+      const circle = document.createElementNS(ns, "circle");
+      circle.setAttribute("cx", x);
+      circle.setAttribute("cy", y);
+      circle.setAttribute("r", HEX_SIZE * 0.58);
+      circle.setAttribute("fill", pFill);
+      circle.setAttribute("stroke", (isMyTurn && movableStartKeys.has(k)) ? "#16a34a" : "#0f172a");
+      circle.setAttribute("stroke-width", (isMyTurn && movableStartKeys.has(k)) ? "3" : "1.8");
+      circle.style.cursor = (isMyTurn && movableStartKeys.has(k)) ? "pointer" : "default";
+      circle.addEventListener("click", () => handleHexClick(k, destMap, movableStartKeys));
+      rootGroup.appendChild(circle);
+
+      // RE: disco dorato al centro
+      if (piece.t === "K") {
+        const gold = document.createElementNS(ns, "circle");
+        gold.setAttribute("cx", x);
+        gold.setAttribute("cy", y);
+        gold.setAttribute("r", HEX_SIZE * 0.27);
+        gold.setAttribute("fill", "#fbbf24");
+        gold.setAttribute("stroke", "#b45309");
+        gold.setAttribute("stroke-width", "1.5");
+        gold.setAttribute("pointer-events", "none");
+        rootGroup.appendChild(gold);
+      }
+      // DAMA: stella a sei punte rossa al centro
+      else if (piece.t === "Q") {
+        const star = document.createElementNS(ns, "polygon");
+        star.setAttribute("points", buildSixPointStarPoints(x, y, HEX_SIZE * 0.42, HEX_SIZE * 0.20));
+        star.setAttribute("fill", "#dc2626");
+        star.setAttribute("stroke", "#7f1d1d");
+        star.setAttribute("stroke-width", "1.2");
+        star.setAttribute("stroke-linejoin", "round");
+        star.setAttribute("pointer-events", "none");
+        rootGroup.appendChild(star);
+      }
+    }
+  }
+}
+
+async function handleHexClick(k, destMap, movableStartKeys) {
+  if (!roomData || roomData.winner) return;
+
+  if (destMap.has(k)) {
+    const chosenMove = destMap.get(k);
+    selectedPieceKey = null;
+    const nextState = computeNextGameState(roomData, chosenMove);
+    await update(ref(db, `rooms/${currentRoomCode}`), nextState);
     return;
   }
 
-  if (mySeat && mySeat === gameState.turn) {
-    statusMessage.textContent = mustCapture
-      ? `È il tuo turno (${PLAYER_NAMES[mySeat]}): PRESA OBBLIGATORIA su ${PLAYER_NAMES[TARGET_OF[mySeat]]}!`
-      : `È il tuo turno (${PLAYER_NAMES[mySeat]}). Clicca su un tuo pezzo evidenziato.`;
-  } else {
-    statusMessage.textContent = `In attesa della mossa di ${PLAYER_NAMES[gameState.turn]}...`;
+  if (movableStartKeys.has(k)) {
+    selectedPieceKey = selectedPieceKey === k ? null : k;
+    updateUI();
   }
+}
+
+// ============================================================================
+// 6. EVENT LISTENERS DOM & RIPRISTINO STANZA DA URL
+// ============================================================================
+document.getElementById("player-name").value = localStorage.getItem("gm_player_name") || "";
+document.getElementById("btn-create-room").addEventListener("click", createRoom);
+document.getElementById("btn-join-room").addEventListener("click", () => joinRoom());
+document.getElementById("btn-cancel-selection").addEventListener("click", () => {
+  selectedPieceKey = null;
+  updateUI();
+});
+
+document.getElementById("btn-copy-code").addEventListener("click", () => {
+  if (!currentRoomCode) return;
+  const shareUrl = `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(currentRoomCode)}`;
+  navigator.clipboard.writeText(shareUrl);
+  const btn = document.getElementById("btn-copy-code");
+  btn.textContent = "Copiato!";
+  setTimeout(() => (btn.textContent = "Copia"), 1500);
+});
+
+document.querySelectorAll(".btn-seat").forEach((btn) => {
+  btn.addEventListener("click", () => claimSeat(btn.dataset.seat));
+});
+
+document.querySelectorAll(".btn-stand").forEach((btn) => {
+  btn.addEventListener("click", () => standUpFromSeat(btn.dataset.seat));
+});
+
+// Precompila l'ultimo codice stanza salvato o entra automaticamente se passato nell'URL (?room=CA6WL)
+const urlParams = new URLSearchParams(window.location.search);
+const roomFromUrl = urlParams.get("room");
+const lastSavedRoom = localStorage.getItem("gm_last_room");
+
+if (roomFromUrl) {
+  const cleanCode = roomFromUrl.trim().toUpperCase();
+  document.getElementById("join-code").value = cleanCode;
+  joinRoom(cleanCode);
+} else if (lastSavedRoom) {
+  document.getElementById("join-code").value = lastSavedRoom;
 }

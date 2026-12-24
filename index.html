@@ -5,8 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>GRANDE MAESTRO — Online 3 Giocatori</title>
   <link rel="stylesheet" href="style.css" />
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -14,9 +12,9 @@
       <h1>GRANDE MAESTRO</h1>
       <span class="subtitle">Strategia Astratta Online per 3 Giocatori</span>
     </div>
-    <div class="room-badge">
-      <span>Stanza: <strong id="header-room-code">----</strong></span>
-      <button id="copy-room-btn" class="btn-small" disabled>Copia</button>
+    <div id="room-badge" class="room-badge hidden">
+      <span>Stanza: <strong id="display-room-code">----</strong></span>
+      <button id="btn-copy-code" class="btn-small">Copia</button>
     </div>
   </header>
 
@@ -24,11 +22,11 @@
   <section id="lobby-screen" class="lobby-container">
     <div class="card lobby-card">
       <h2>Gioca Online con 2 Amici</h2>
-      <p class="desc">Crea una stanza persistente o inserisci il codice di una partita in corso. Le partite restano salvate sul cloud anche chiudendo il browser.</p>
+      <p class="desc">Crea una stanza permanente o inserisci il codice condiviso dai tuoi amici. Tutti e 3 i giocatori vedranno il tavoliere aggiornarsi in tempo reale.</p>
 
       <div class="form-group">
-        <label for="player-name-input">Il tuo Nome</label>
-        <input type="text" id="player-name-input" placeholder="Es. Marco" maxlength="16" />
+        <label for="player-name">Il tuo Nome</label>
+        <input type="text" id="player-name" placeholder="Es. Marco" maxlength="16" />
       </div>
 
       <div class="lobby-actions">
@@ -36,13 +34,13 @@
           <div>
             <h3>Nuova Partita</h3>
             <p>Crea una stanza e scegli il tuo colore (Bianco, Grigio o Nero).</p>
-            <select id="host-color-select">
+            <select id="create-color">
               <option value="W">1° Giocatore: BIANCO</option>
               <option value="G">2° Giocatore: GRIGIO</option>
               <option value="B">3° Giocatore: NERO</option>
             </select>
           </div>
-          <button id="create-room-btn" class="btn btn-primary">Crea Stanza</button>
+          <button id="btn-create-room" class="btn btn-primary">Crea Stanza</button>
         </div>
 
         <div class="divider">OPPURE</div>
@@ -51,13 +49,12 @@
           <div>
             <h3>Unisciti a una Stanza</h3>
             <p>Inserisci il codice a 5 lettere della stanza.</p>
-            <input type="text" id="join-code-input" placeholder="Es. CA6WL" maxlength="5" style="text-transform:uppercase; letter-spacing:2px; font-weight:700;" />
+            <input type="text" id="join-code" placeholder="Es. CA6WL" maxlength="5" style="text-transform:uppercase; letter-spacing:2px; font-weight:700;" />
           </div>
-          <button id="join-room-btn" class="btn btn-secondary">Entra nella Stanza</button>
+          <button id="btn-join-room" class="btn btn-secondary">Entra nella Stanza</button>
         </div>
       </div>
 
-      <div id="lobby-status" class="helper-text" style="margin-top:14px; font-weight:600; color:#2563eb;">Connessione al cloud pronta...</div>
       <div id="lobby-error" class="error-msg hidden"></div>
     </div>
   </section>
@@ -65,9 +62,9 @@
   <!-- SCHERMATA DI GIOCO -->
   <main id="game-screen" class="game-layout hidden">
     <div class="board-panel">
-      <div id="turn-banner" class="turn-banner">Turno: BIANCO</div>
+      <div id="turn-banner" class="turn-banner">In attesa dei giocatori...</div>
       <div class="svg-wrapper">
-        <svg id="hex-board" viewBox="0 0 720 690" xmlns="http://www.w3.org/2000/svg"></svg>
+        <svg id="hex-board" viewBox="-260 -245 520 490" xmlns="http://www.w3.org/2000/svg"></svg>
       </div>
       <div class="board-footer">
         <span id="round-counter">Round: 1 / 90</span>
@@ -112,9 +109,9 @@
 
       <div class="card">
         <h3>Comandi &amp; Stato</h3>
-        <p id="status-message" class="helper-text">Clicca su un tuo pezzo evidenziato per vedere le mosse disponibili.</p>
+        <p id="helper-text" class="helper-text">Clicca su un tuo pezzo evidenziato per vedere le mosse disponibili.</p>
         <div class="btn-row">
-          <button id="cancel-selection-btn" class="btn btn-outline">Annulla Selezione</button>
+          <button id="btn-cancel-selection" class="btn btn-outline hidden">Annulla Selezione</button>
         </div>
       </div>
 
@@ -126,15 +123,15 @@
   </main>
 
   <!-- MODAL FINE PARTITA -->
-  <div id="gameover-modal" class="modal hidden">
+  <div id="victory-modal" class="modal hidden">
     <div class="modal-content">
-      <h2>Partita Terminata!</h2>
-      <p id="gameover-reason">Partita conclusa.</p>
-      <div id="gameover-ranking" class="ranking-box"></div>
-      <p class="helper-text" style="margin-top:10px;">Questa partita è conclusa e resta archiviata nel registro della stanza.</p>
+      <h2 id="victory-title">Partita Terminata!</h2>
+      <p id="victory-reason"></p>
+      <div id="victory-ranking" class="ranking-box"></div>
+      <p class="helper-text" style="margin-top:10px;">Questa partita è conclusa e non può essere resettata o cancellata.</p>
     </div>
   </div>
 
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
