@@ -45,15 +45,14 @@ const FORWARD_DIRS = {
   B: [[-1, 0], [-1, 1]]    // Verso q = -5 (Sud-Ovest)
 };
 
-// Angolo di rotazione della plancia per portare in basso (Sud) la Base Casa del giocatore
-// Bianco in basso = 0°, Grigio in basso = -120° (240°), Nero in basso = +120°
+const HEX_SIZE = 32;
+
+// Angoli di rotazione della plancia per orientare in basso la Base Casa del giocatore
 const VIEW_ROTATION = {
   W: 0,
   G: -120,
   B: 120
 };
-
-const HEX_SIZE = 32;
 
 function keyOf(q, r) {
   return `${q},${r}`;
@@ -303,7 +302,7 @@ function computeNextGameState(state, move) {
 }
 
 // ============================================================================
-// 4. STATO LOCALE UI & GESTIONE STANZE FIREBASE
+// 4. STATO LOCALE UI, URL SHARING & GESTIONE STANZE FIREBASE
 // ============================================================================
 let myPlayerId = localStorage.getItem("gm_player_id");
 if (!myPlayerId) {
@@ -332,16 +331,48 @@ const moveLogEl = document.getElementById("move-log");
 const victoryModal = document.getElementById("victory-modal");
 const joinCodeInput = document.getElementById("join-code");
 
+function saveRoomCodeEverywhere(code) {
+  const clean = (code || "").trim().toUpperCase();
+  if (!clean) return;
+  localStorage.setItem("gm_last_room_code", clean);
+  if (joinCodeInput) joinCodeInput.value = clean;
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set("room", clean);
+    window.history.replaceState({}, "", url.toString());
+  } catch (e) {
+    // Ignora in ambienti sandbox senza history API
+  }
+}
+
+function getShareableRoomUrl(code) {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.set("room", code);
+    return url.toString();
+  } catch (e) {
+    return code;
+  }
+}
+
+function initSavedRoomCode() {
+  let codeFromUrl = "";
+  try {
+    const params = new URLSearchParams(window.location.search);
+    codeFromUrl = (params.get("room") || "").trim().toUpperCase();
+  } catch (e) {
+    // Ignora
+  }
+  const savedCode = (localStorage.getItem("gm_last_room_code") || "").trim().toUpperCase();
+  const initialCode = codeFromUrl || savedCode;
+  if (initialCode) {
+    saveRoomCodeEverywhere(initialCode);
+  }
+}
+
 function showError(msg) {
   lobbyError.textContent = msg;
   lobbyError.classList.remove("hidden");
-}
-
-function saveRoomCodeMemory(code) {
-  if (!code) return;
-  const cleanCode = code.trim().toUpperCase();
-  localStorage.setItem("gm_saved_room_code", cleanCode);
-  if (joinCodeInput) joinCodeInput.value = cleanCode;
 }
 
 function generateRoomCode() {
@@ -384,7 +415,6 @@ async function createRoom() {
 
   try {
     await set(ref(db, `rooms/${code}`), initialState);
-    saveRoomCodeMemory(code);
     enterRoom(code);
   } catch (err) {
     showError("Errore di connessione a Firebase: " + err.message);
@@ -412,7 +442,6 @@ async function joinRoom() {
         });
       }
     }
-    saveRoomCodeMemory(code);
     enterRoom(code);
   } catch (err) {
     showError("Errore durante l'accesso alla stanza: " + err.message);
@@ -421,7 +450,8 @@ async function joinRoom() {
 
 function enterRoom(code) {
   currentRoomCode = code;
-  saveRoomCodeMemory(code);
+  saveRoomCodeEverywhere(code);
+
   lobbyError.classList.add("hidden");
   lobbyScreen.classList.add("hidden");
   gameScreen.classList.remove("hidden");
@@ -439,6 +469,7 @@ function enterRoom(code) {
 }
 
 function leaveRoom() {
+  const lastCode = currentRoomCode;
   if (roomRef) off(roomRef);
   roomRef = null;
   currentRoomCode = null;
@@ -447,8 +478,9 @@ function leaveRoom() {
   roomBadge.classList.add("hidden");
   victoryModal.classList.add("hidden");
   lobbyScreen.classList.remove("hidden");
-  const savedCode = localStorage.getItem("gm_saved_room_code");
-  if (savedCode && joinCodeInput) joinCodeInput.value = savedCode;
+  if (lastCode) {
+    saveRoomCodeEverywhere(lastCode);
+  }
 }
 
 async function claimSeat(seatColor) {
@@ -480,7 +512,7 @@ async function resetMatch() {
 }
 
 // ============================================================================
-// 5. RENDERING TAVOLIERE SVG ORIENTATO SUL GIOCATORE & INTERAZIONE CLICK
+// 5. RENDERING TAVOLIERE SVG INTERATTIVO (ORIENTATO SUL COLORE DEL GIOCATORE)
 // ============================================================================
 function updateUI() {
   if (!roomData) return;
@@ -528,7 +560,7 @@ function updateUI() {
   }
 
   if (!mySeat) {
-    helperText.textContent = "Stai assistendo come spettatore (visuale Bianco). Clicca 'Siediti' su un posto libero per giocare.";
+    helperText.textContent = "Stai assistendo come spettatore. Clicca 'Siediti' su un posto libero per giocare.";
   } else if (isMyTurn) {
     helperText.textContent = selectedPieceKey
       ? "Clicca su una casella di destinazione evidenziata in verde per completare la mossa."
@@ -536,7 +568,7 @@ function updateUI() {
           ? "Hai una presa obbligatoria! Clicca su uno dei tuoi pezzi evidenziati."
           : "Clicca su uno dei tuoi pezzi evidenziati per vedere dove può muovere.");
   } else {
-    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]} (la tua Base Casa è in basso). Attendi la mossa degli avversari.`;
+    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]}. Attendi la mossa degli avversari.`;
   }
 
   btnCancelSelection.classList.toggle("hidden", !selectedPieceKey);
@@ -561,27 +593,29 @@ function updateUI() {
     victoryModal.classList.add("hidden");
   }
 
-  const viewRot = mySeat ? VIEW_ROTATION[mySeat] : 0;
-  renderBoardSVG(board, isMyTurn, viewRot);
+  const rotDeg = mySeat ? VIEW_ROTATION[mySeat] : 0;
+  renderBoardSVG(board, isMyTurn, rotDeg);
 }
 
-function normalizeLabelAngle(deg) {
+function normalizeTextAngle(deg) {
   let a = ((deg % 360) + 360) % 360;
-  if (a > 90 && a < 270) a += 180;
-  return a % 360;
+  if (a > 90 && a < 270) {
+    a = (a + 180) % 360;
+  }
+  return a;
 }
 
-function renderBoardSVG(board, isMyTurn, viewRot = 0) {
+function renderBoardSVG(board, isMyTurn, rotDeg = 0) {
   hexBoardSvg.innerHTML = "";
   const ns = "http://www.w3.org/2000/svg";
 
   const sides = [
-    { c1: hexToPixel(-5, 5, viewRot), c2: hexToPixel(0, 5, viewRot), fill: "#ffffff", textCol: "#0f172a", label: "1. BASE CASA BIANCA", baseRot: 0 },
-    { c1: hexToPixel(-5, 0, viewRot), c2: hexToPixel(-5, 5, viewRot), fill: "#1e293b", textCol: "#ffffff", label: "2. BASE OPPOSTA NERA", baseRot: 60 },
-    { c1: hexToPixel(0, -5, viewRot), c2: hexToPixel(-5, 0, viewRot), fill: "#94a3b8", textCol: "#0f172a", label: "3. BASE CASA GRIGIA", baseRot: -60 },
-    { c1: hexToPixel(5, -5, viewRot), c2: hexToPixel(0, -5, viewRot), fill: "#ffffff", textCol: "#0f172a", label: "4. BASE OPPOSTA BIANCA", baseRot: 0 },
-    { c1: hexToPixel(5, 0, viewRot), c2: hexToPixel(5, -5, viewRot), fill: "#1e293b", textCol: "#ffffff", label: "5. BASE CASA NERA", baseRot: 60 },
-    { c1: hexToPixel(0, 5, viewRot), c2: hexToPixel(5, 0, viewRot), fill: "#94a3b8", textCol: "#0f172a", label: "6. BASE OPPOSTA GRIGIA", baseRot: -60 }
+    { c1: hexToPixel(-5, 5, rotDeg), c2: hexToPixel(0, 5, rotDeg), fill: "#ffffff", textCol: "#0f172a", label: "1. BASE CASA BIANCA", baseRot: 0 },
+    { c1: hexToPixel(-5, 0, rotDeg), c2: hexToPixel(-5, 5, rotDeg), fill: "#1e293b", textCol: "#ffffff", label: "2. BASE OPPOSTA NERA", baseRot: 60 },
+    { c1: hexToPixel(0, -5, rotDeg), c2: hexToPixel(-5, 0, rotDeg), fill: "#94a3b8", textCol: "#0f172a", label: "3. BASE CASA GRIGIA", baseRot: -60 },
+    { c1: hexToPixel(5, -5, rotDeg), c2: hexToPixel(0, -5, rotDeg), fill: "#ffffff", textCol: "#0f172a", label: "4. BASE OPPOSTA BIANCA", baseRot: 0 },
+    { c1: hexToPixel(5, 0, rotDeg), c2: hexToPixel(5, -5, rotDeg), fill: "#1e293b", textCol: "#ffffff", label: "5. BASE CASA NERA", baseRot: 60 },
+    { c1: hexToPixel(0, 5, rotDeg), c2: hexToPixel(5, 0, rotDeg), fill: "#94a3b8", textCol: "#0f172a", label: "6. BASE OPPOSTA GRIGIA", baseRot: -60 }
   ];
 
   for (const s of sides) {
@@ -615,7 +649,7 @@ function renderBoardSVG(board, isMyTurn, viewRot = 0) {
 
     const lx = mx + nx * (inOff + 9);
     const ly = my + ny * (inOff + 9);
-    const finalTextAngle = normalizeLabelAngle(s.baseRot + viewRot);
+    const textRot = normalizeTextAngle(s.baseRot + rotDeg);
 
     const txt = document.createElementNS(ns, "text");
     txt.setAttribute("x", lx);
@@ -625,7 +659,7 @@ function renderBoardSVG(board, isMyTurn, viewRot = 0) {
     txt.setAttribute("font-weight", "bold");
     txt.setAttribute("text-anchor", "middle");
     txt.setAttribute("dominant-baseline", "central");
-    txt.setAttribute("transform", `rotate(${finalTextAngle}, ${lx}, ${ly})`);
+    txt.setAttribute("transform", `rotate(${textRot}, ${lx}, ${ly})`);
     txt.textContent = s.label;
     hexBoardSvg.appendChild(txt);
   }
@@ -646,11 +680,11 @@ function renderBoardSVG(board, isMyTurn, viewRot = 0) {
 
   for (const [q, r] of ALL_HEXES) {
     const k = keyOf(q, r);
-    const { x, y } = hexToPixel(q, r, viewRot);
+    const { x, y } = hexToPixel(q, r, rotDeg);
 
     const corners = [];
     for (let i = 0; i < 6; i++) {
-      const angle = (Math.PI / 180) * (60 * i - 30 + viewRot);
+      const angle = (Math.PI / 180) * (60 * i - 30 + rotDeg);
       corners.push(`${x + HEX_SIZE * 0.96 * Math.cos(angle)},${y + HEX_SIZE * 0.96 * Math.sin(angle)}`);
     }
 
@@ -752,13 +786,10 @@ async function handleHexClick(k, destMap, movableStartKeys) {
 }
 
 // ============================================================================
-// 6. EVENT LISTENERS DOM & RIPRISTINO DATI SALVATI
+// 6. EVENT LISTENERS DOM & INIZIALIZZAZIONE
 // ============================================================================
 document.getElementById("player-name").value = localStorage.getItem("gm_player_name") || "";
-const initialSavedRoom = localStorage.getItem("gm_saved_room_code");
-if (initialSavedRoom && joinCodeInput) {
-  joinCodeInput.value = initialSavedRoom;
-}
+initSavedRoomCode();
 
 document.getElementById("btn-create-room").addEventListener("click", createRoom);
 document.getElementById("btn-join-room").addEventListener("click", joinRoom);
@@ -772,9 +803,10 @@ document.getElementById("btn-modal-rematch").addEventListener("click", resetMatc
 
 document.getElementById("btn-copy-code").addEventListener("click", () => {
   if (!currentRoomCode) return;
-  navigator.clipboard.writeText(currentRoomCode);
+  const shareUrl = getShareableRoomUrl(currentRoomCode);
+  navigator.clipboard.writeText(shareUrl);
   const btn = document.getElementById("btn-copy-code");
-  btn.textContent = "Copiato!";
+  btn.textContent = "Link Copiato!";
   setTimeout(() => (btn.textContent = "Copia"), 1500);
 });
 
