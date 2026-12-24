@@ -73,10 +73,10 @@ function hexToPixel(q, r) {
   return { x, y };
 }
 
-// Angolo di rotazione della vista per portare la Base Casa del giocatore in basso
+// Angolo di rotazione della vista per portare la Base Casa del giocatore sempre in basso
 function getViewRotationDeg(seat) {
-  if (seat === "G") return -120; // Base Casa Grigia (Nord-Ovest) -> in basso
-  if (seat === "B") return 120;  // Base Casa Nera (Nord-Est) -> in basso
+  if (seat === "G") return -120; // Base Casa Grigia (Nord-Ovest) -> portata in basso
+  if (seat === "B") return 120;  // Base Casa Nera (Nord-Est) -> portata in basso
   return 0;                      // Base Casa Bianca (Sud) -> già in basso
 }
 
@@ -332,6 +332,25 @@ const btnCancelSelection = document.getElementById("btn-cancel-selection");
 const moveLogEl = document.getElementById("move-log");
 const victoryModal = document.getElementById("victory-modal");
 
+// Rendi sempre visibili i pulsanti "Alzati" con stile nitido e leggibile
+const dynamicCss = document.createElement("style");
+dynamicCss.textContent = `
+  .btn-stand {
+    padding: 4px 10px;
+    background: #fee2e2;
+    color: #b91c1c;
+    border: 1px solid #ef4444;
+    border-radius: 4px;
+    cursor: pointer;
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  .btn-stand:hover {
+    background: #fecaca;
+  }
+`;
+document.head.appendChild(dynamicCss);
+
 function showError(msg) {
   lobbyError.textContent = msg;
   lobbyError.classList.remove("hidden");
@@ -344,6 +363,7 @@ function generateRoomCode() {
   return code;
 }
 
+// Restituisce il colore del posto occupato dal giocatore corrente (riconosciuto tramite ID o Nome)
 function getMySeat() {
   if (!roomData || !roomData.seats) return null;
   const savedName = (localStorage.getItem("gm_player_name") || "").trim().toLowerCase();
@@ -353,7 +373,11 @@ function getMySeat() {
   }
   if (savedName) {
     for (const c of COLORS) {
-      if (roomData.seats[c] && roomData.seats[c].name && roomData.seats[c].name.trim().toLowerCase() === savedName) {
+      if (
+        roomData.seats[c] &&
+        roomData.seats[c].name &&
+        roomData.seats[c].name.trim().toLowerCase() === savedName
+      ) {
         return c;
       }
     }
@@ -407,7 +431,10 @@ async function joinRoom(autoCode = null) {
 
     const seats = data.seats || {};
     const alreadySeated = COLORS.some(
-      (c) => seats[c] && (seats[c].id === myPlayerId || (seats[c].name && seats[c].name.trim().toLowerCase() === name.toLowerCase()))
+      (c) =>
+        seats[c] &&
+        (seats[c].id === myPlayerId ||
+          (seats[c].name && seats[c].name.trim().toLowerCase() === name.toLowerCase()))
     );
     if (!alreadySeated && inputName) {
       const freeSeat = COLORS.find((c) => !seats[c]);
@@ -449,8 +476,12 @@ function enterRoom(code) {
 // Permette a un giocatore di sedersi in un posto libero
 async function claimSeat(seatColor) {
   if (!currentRoomCode || !roomData || roomData.winner) return;
-  const inputName = document.getElementById("player-name").value.trim();
-  const name = inputName || localStorage.getItem("gm_player_name") || "Giocatore";
+  let name = document.getElementById("player-name").value.trim() || localStorage.getItem("gm_player_name") || "";
+  if (!name) {
+    const prompted = window.prompt("Inserisci il tuo nome per sederti al tavolo:", "");
+    if (!prompted || !prompted.trim()) return;
+    name = prompted.trim();
+  }
   localStorage.setItem("gm_player_name", name);
 
   const seats = roomData.seats || {};
@@ -467,21 +498,20 @@ async function claimSeat(seatColor) {
   await update(ref(db, `rooms/${currentRoomCode}`), { logs: newLogs });
 }
 
-// Permette al giocatore seduto di alzarsi dal tavolo lasciando il posto libero
+// Permette al giocatore seduto di alzarsi dal tavolo lasciando il posto libero per sé o per un altro giocatore
 async function standUpFromSeat(seatColor) {
   if (!currentRoomCode || !roomData || roomData.winner) return;
   const seats = roomData.seats || {};
   const seatObj = seats[seatColor];
   if (!seatObj) return;
 
-  const savedName = (localStorage.getItem("gm_player_name") || "").trim().toLowerCase();
-  const isOwner = seatObj.id === myPlayerId || (savedName && seatObj.name && seatObj.name.trim().toLowerCase() === savedName);
-  if (!isOwner) return;
-
   const leavingName = seatObj.name || "Un giocatore";
   selectedPieceKey = null;
 
-  const newLogs = [...(roomData.logs || []).slice(-29), `${leavingName} si è alzato dal posto ${COLOR_NAMES[seatColor]} (posto ora libero).`];
+  const newLogs = [
+    ...(roomData.logs || []).slice(-29),
+    `${leavingName} si è alzato dal posto ${COLOR_NAMES[seatColor]} (posto ora libero).`
+  ];
   await update(ref(db, `rooms/${currentRoomCode}/seats`), { [seatColor]: null });
   await update(ref(db, `rooms/${currentRoomCode}`), { logs: newLogs });
 }
@@ -510,11 +540,15 @@ function updateUI() {
     slotEl.classList.toggle("active-turn", !roomData.winner && roomData.turn === c);
 
     if (seats[c]) {
-      const isMe = seats[c].id === myPlayerId || (savedName && seats[c].name && seats[c].name.trim().toLowerCase() === savedName);
+      const isMe =
+        seats[c].id === myPlayerId ||
+        (savedName && seats[c].name && seats[c].name.trim().toLowerCase() === savedName);
       nameEl.textContent = seats[c].name + (isMe ? " (Tu)" : "");
       seatBtn.classList.add("hidden");
       if (standBtn) {
-        standBtn.classList.toggle("hidden", !isMe || Boolean(roomData.winner));
+        // Mostra il tasto "Alzati" sul proprio posto (oppure su tutti i posti se si è entrati da un browser non ancora associato a un posto)
+        const canStandHere = isMe || !mySeat;
+        standBtn.classList.toggle("hidden", Boolean(roomData.winner) || !canStandHere);
       }
     } else {
       nameEl.textContent = "Posto libero";
@@ -544,7 +578,7 @@ function updateUI() {
   }
 
   if (!mySeat) {
-    helperText.textContent = "Stai assistendo come spettatore (o sei alzato dal tavolo). Clicca 'Siediti' su un posto libero per giocare.";
+    helperText.textContent = "Non sei ancora seduto a un colore. Clicca 'Siediti' su un posto libero (o 'Alzati' sul tuo posto se hai cambiato dispositivo).";
   } else if (isMyTurn) {
     helperText.textContent = selectedPieceKey
       ? "Clicca su una casella di destinazione evidenziata in verde per completare la mossa."
@@ -552,7 +586,7 @@ function updateUI() {
           ? "Hai una presa obbligatoria! Clicca su uno dei tuoi pezzi evidenziati."
           : "Clicca su uno dei tuoi pezzi evidenziati per vedere dove può muovere.");
   } else {
-    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]}. Attendi la mossa degli avversari.`;
+    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]} (la tua Base Casa è orientata in basso). Attendi la mossa degli avversari.`;
   }
 
   btnCancelSelection.classList.toggle("hidden", !selectedPieceKey);
@@ -584,7 +618,7 @@ function renderBoardSVG(board, isMyTurn, mySeat) {
   hexBoardSvg.innerHTML = "";
   const ns = "http://www.w3.org/2000/svg";
 
-  // Ruota la vista in modo che la Base Casa del giocatore sia sempre in basso davanti a lui
+  // Ruota l'intero tavoliere in modo che la Base Casa del giocatore seduto sia sempre in basso
   const viewRot = getViewRotationDeg(mySeat);
   const rootGroup = document.createElementNS(ns, "g");
   if (viewRot !== 0) {
@@ -632,7 +666,7 @@ function renderBoardSVG(board, isMyTurn, mySeat) {
     const lx = mx + nx * (inOff + 9);
     const ly = my + ny * (inOff + 9);
 
-    // Mantiene le etichette sempre leggibili (mai capovolte a testa in giù)
+    // Mantiene le scritte esterne sempre dritte e leggibili anche dopo la rotazione
     let effectiveRot = s.rot;
     const totalAngle = (((s.rot + viewRot) % 360) + 360) % 360;
     if (totalAngle > 95 && totalAngle < 265) {
