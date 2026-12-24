@@ -45,6 +45,14 @@ const FORWARD_DIRS = {
   B: [[-1, 0], [-1, 1]]    // Verso q = -5 (Sud-Ovest)
 };
 
+// Angolo di rotazione della plancia per portare in basso (Sud) la Base Casa del giocatore
+// Bianco in basso = 0°, Grigio in basso = -120° (240°), Nero in basso = +120°
+const VIEW_ROTATION = {
+  W: 0,
+  G: -120,
+  B: 120
+};
+
 const HEX_SIZE = 32;
 
 function keyOf(q, r) {
@@ -67,10 +75,21 @@ function isOppositeBase(color, q, r) {
   return false;
 }
 
-function hexToPixel(q, r) {
-  const x = HEX_SIZE * (Math.sqrt(3) * q + (Math.sqrt(3) / 2) * r);
-  const y = HEX_SIZE * (1.5 * r);
-  return { x, y };
+function rotatePoint(x, y, deg) {
+  if (!deg) return { x, y };
+  const rad = (Math.PI / 180) * deg;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return {
+    x: x * cos - y * sin,
+    y: x * sin + y * cos
+  };
+}
+
+function hexToPixel(q, r, rotDeg = 0) {
+  const rawX = HEX_SIZE * (Math.sqrt(3) * q + (Math.sqrt(3) / 2) * r);
+  const rawY = HEX_SIZE * (1.5 * r);
+  return rotatePoint(rawX, rawY, rotDeg);
 }
 
 const ALL_HEXES = [];
@@ -311,10 +330,18 @@ const helperText = document.getElementById("helper-text");
 const btnCancelSelection = document.getElementById("btn-cancel-selection");
 const moveLogEl = document.getElementById("move-log");
 const victoryModal = document.getElementById("victory-modal");
+const joinCodeInput = document.getElementById("join-code");
 
 function showError(msg) {
   lobbyError.textContent = msg;
   lobbyError.classList.remove("hidden");
+}
+
+function saveRoomCodeMemory(code) {
+  if (!code) return;
+  const cleanCode = code.trim().toUpperCase();
+  localStorage.setItem("gm_saved_room_code", cleanCode);
+  if (joinCodeInput) joinCodeInput.value = cleanCode;
 }
 
 function generateRoomCode() {
@@ -357,6 +384,7 @@ async function createRoom() {
 
   try {
     await set(ref(db, `rooms/${code}`), initialState);
+    saveRoomCodeMemory(code);
     enterRoom(code);
   } catch (err) {
     showError("Errore di connessione a Firebase: " + err.message);
@@ -365,7 +393,7 @@ async function createRoom() {
 
 async function joinRoom() {
   const name = document.getElementById("player-name").value.trim() || "Ospite";
-  const code = document.getElementById("join-code").value.trim().toUpperCase();
+  const code = joinCodeInput.value.trim().toUpperCase();
   if (!code) return showError("Inserisci un codice stanza valido.");
   localStorage.setItem("gm_player_name", name);
 
@@ -384,6 +412,7 @@ async function joinRoom() {
         });
       }
     }
+    saveRoomCodeMemory(code);
     enterRoom(code);
   } catch (err) {
     showError("Errore durante l'accesso alla stanza: " + err.message);
@@ -392,6 +421,7 @@ async function joinRoom() {
 
 function enterRoom(code) {
   currentRoomCode = code;
+  saveRoomCodeMemory(code);
   lobbyError.classList.add("hidden");
   lobbyScreen.classList.add("hidden");
   gameScreen.classList.remove("hidden");
@@ -417,6 +447,8 @@ function leaveRoom() {
   roomBadge.classList.add("hidden");
   victoryModal.classList.add("hidden");
   lobbyScreen.classList.remove("hidden");
+  const savedCode = localStorage.getItem("gm_saved_room_code");
+  if (savedCode && joinCodeInput) joinCodeInput.value = savedCode;
 }
 
 async function claimSeat(seatColor) {
@@ -448,7 +480,7 @@ async function resetMatch() {
 }
 
 // ============================================================================
-// 5. RENDERING TAVOLIERE SVG INTERATTIVO & INTERAZIONE CLICK
+// 5. RENDERING TAVOLIERE SVG ORIENTATO SUL GIOCATORE & INTERAZIONE CLICK
 // ============================================================================
 function updateUI() {
   if (!roomData) return;
@@ -496,7 +528,7 @@ function updateUI() {
   }
 
   if (!mySeat) {
-    helperText.textContent = "Stai assistendo come spettatore. Clicca 'Siediti' su un posto libero per giocare.";
+    helperText.textContent = "Stai assistendo come spettatore (visuale Bianco). Clicca 'Siediti' su un posto libero per giocare.";
   } else if (isMyTurn) {
     helperText.textContent = selectedPieceKey
       ? "Clicca su una casella di destinazione evidenziata in verde per completare la mossa."
@@ -504,7 +536,7 @@ function updateUI() {
           ? "Hai una presa obbligatoria! Clicca su uno dei tuoi pezzi evidenziati."
           : "Clicca su uno dei tuoi pezzi evidenziati per vedere dove può muovere.");
   } else {
-    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]}. Attendi la mossa degli avversari.`;
+    helperText.textContent = `Giochi con il ${COLOR_NAMES[mySeat]} (la tua Base Casa è in basso). Attendi la mossa degli avversari.`;
   }
 
   btnCancelSelection.classList.toggle("hidden", !selectedPieceKey);
@@ -529,20 +561,27 @@ function updateUI() {
     victoryModal.classList.add("hidden");
   }
 
-  renderBoardSVG(board, isMyTurn);
+  const viewRot = mySeat ? VIEW_ROTATION[mySeat] : 0;
+  renderBoardSVG(board, isMyTurn, viewRot);
 }
 
-function renderBoardSVG(board, isMyTurn) {
+function normalizeLabelAngle(deg) {
+  let a = ((deg % 360) + 360) % 360;
+  if (a > 90 && a < 270) a += 180;
+  return a % 360;
+}
+
+function renderBoardSVG(board, isMyTurn, viewRot = 0) {
   hexBoardSvg.innerHTML = "";
   const ns = "http://www.w3.org/2000/svg";
 
   const sides = [
-    { c1: hexToPixel(-5, 5), c2: hexToPixel(0, 5), fill: "#ffffff", textCol: "#0f172a", label: "1. BASE CASA BIANCA", rot: 0 },
-    { c1: hexToPixel(-5, 0), c2: hexToPixel(-5, 5), fill: "#1e293b", textCol: "#ffffff", label: "2. BASE OPPOSTA NERA", rot: 60 },
-    { c1: hexToPixel(0, -5), c2: hexToPixel(-5, 0), fill: "#94a3b8", textCol: "#0f172a", label: "3. BASE CASA GRIGIA", rot: -60 },
-    { c1: hexToPixel(5, -5), c2: hexToPixel(0, -5), fill: "#ffffff", textCol: "#0f172a", label: "4. BASE OPPOSTA BIANCA", rot: 0 },
-    { c1: hexToPixel(5, 0), c2: hexToPixel(5, -5), fill: "#1e293b", textCol: "#ffffff", label: "5. BASE CASA NERA", rot: 60 },
-    { c1: hexToPixel(0, 5), c2: hexToPixel(5, 0), fill: "#94a3b8", textCol: "#0f172a", label: "6. BASE OPPOSTA GRIGIA", rot: -60 }
+    { c1: hexToPixel(-5, 5, viewRot), c2: hexToPixel(0, 5, viewRot), fill: "#ffffff", textCol: "#0f172a", label: "1. BASE CASA BIANCA", baseRot: 0 },
+    { c1: hexToPixel(-5, 0, viewRot), c2: hexToPixel(-5, 5, viewRot), fill: "#1e293b", textCol: "#ffffff", label: "2. BASE OPPOSTA NERA", baseRot: 60 },
+    { c1: hexToPixel(0, -5, viewRot), c2: hexToPixel(-5, 0, viewRot), fill: "#94a3b8", textCol: "#0f172a", label: "3. BASE CASA GRIGIA", baseRot: -60 },
+    { c1: hexToPixel(5, -5, viewRot), c2: hexToPixel(0, -5, viewRot), fill: "#ffffff", textCol: "#0f172a", label: "4. BASE OPPOSTA BIANCA", baseRot: 0 },
+    { c1: hexToPixel(5, 0, viewRot), c2: hexToPixel(5, -5, viewRot), fill: "#1e293b", textCol: "#ffffff", label: "5. BASE CASA NERA", baseRot: 60 },
+    { c1: hexToPixel(0, 5, viewRot), c2: hexToPixel(5, 0, viewRot), fill: "#94a3b8", textCol: "#0f172a", label: "6. BASE OPPOSTA GRIGIA", baseRot: -60 }
   ];
 
   for (const s of sides) {
@@ -552,10 +591,11 @@ function renderBoardSVG(board, isMyTurn) {
     const nx = mx / distCenter;
     const ny = my / distCenter;
 
-    const tx = (s.c2.x - s.c1.x) / Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y);
-    const ty = (s.c2.y - s.c1.y) / Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y);
+    const sideLen = Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y);
+    const tx = (s.c2.x - s.c1.x) / sideLen;
+    const ty = (s.c2.y - s.c1.y) / sideLen;
 
-    const halfLen = Math.hypot(s.c2.x - s.c1.x, s.c2.y - s.c1.y) / 2 + HEX_SIZE * 0.45;
+    const halfLen = sideLen / 2 + HEX_SIZE * 0.45;
     const inOff = HEX_SIZE * 1.05;
     const outOff = inOff + 18;
 
@@ -575,6 +615,8 @@ function renderBoardSVG(board, isMyTurn) {
 
     const lx = mx + nx * (inOff + 9);
     const ly = my + ny * (inOff + 9);
+    const finalTextAngle = normalizeLabelAngle(s.baseRot + viewRot);
+
     const txt = document.createElementNS(ns, "text");
     txt.setAttribute("x", lx);
     txt.setAttribute("y", ly);
@@ -583,7 +625,7 @@ function renderBoardSVG(board, isMyTurn) {
     txt.setAttribute("font-weight", "bold");
     txt.setAttribute("text-anchor", "middle");
     txt.setAttribute("dominant-baseline", "central");
-    txt.setAttribute("transform", `rotate(${s.rot}, ${lx}, ${ly})`);
+    txt.setAttribute("transform", `rotate(${finalTextAngle}, ${lx}, ${ly})`);
     txt.textContent = s.label;
     hexBoardSvg.appendChild(txt);
   }
@@ -604,11 +646,11 @@ function renderBoardSVG(board, isMyTurn) {
 
   for (const [q, r] of ALL_HEXES) {
     const k = keyOf(q, r);
-    const { x, y } = hexToPixel(q, r);
+    const { x, y } = hexToPixel(q, r, viewRot);
 
     const corners = [];
     for (let i = 0; i < 6; i++) {
-      const angle = (Math.PI / 180) * (60 * i - 30);
+      const angle = (Math.PI / 180) * (60 * i - 30 + viewRot);
       corners.push(`${x + HEX_SIZE * 0.96 * Math.cos(angle)},${y + HEX_SIZE * 0.96 * Math.sin(angle)}`);
     }
 
@@ -710,9 +752,14 @@ async function handleHexClick(k, destMap, movableStartKeys) {
 }
 
 // ============================================================================
-// 6. EVENT LISTENERS DOM
+// 6. EVENT LISTENERS DOM & RIPRISTINO DATI SALVATI
 // ============================================================================
 document.getElementById("player-name").value = localStorage.getItem("gm_player_name") || "";
+const initialSavedRoom = localStorage.getItem("gm_saved_room_code");
+if (initialSavedRoom && joinCodeInput) {
+  joinCodeInput.value = initialSavedRoom;
+}
+
 document.getElementById("btn-create-room").addEventListener("click", createRoom);
 document.getElementById("btn-join-room").addEventListener("click", joinRoom);
 document.getElementById("btn-leave-room").addEventListener("click", leaveRoom);
